@@ -1,0 +1,14 @@
+{
+  "name": "st-card-studio",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "SillyTavern Character Card, Worldbook, UI Previewer & MVU/EJS Variable Tester ready for Cloudflare Workers",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.0.0"
+  }
+}

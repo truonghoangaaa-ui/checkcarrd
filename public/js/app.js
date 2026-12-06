@@ -1,0 +1,1208 @@
+/**
+ * ST Card Studio — Main Application Controller
+ */
+
+import {
+  escapeHtml,
+  deepClone,
+  estimateTokens,
+  formatNumber,
+  downloadTextFile,
+} from './utils.js';
+import {
+  normalizeCardData,
+  parsePngCardBuffer,
+  parseCharxBuffer,
+  exportCardV3Json,
+  exportStandaloneWorldbookJson,
+  POSITION_LABELS,
+  SELECTIVE_LOGIC_LABELS,
+} from './card-parser.js';
+import {
+  initializeVariablesFromCard,
+  buildFourWayReconciliation,
+  applyUpdateVariableBlock,
+  evaluateEjsTemplate,
+  evaluateAllEjsEntries,
+  simulateKeywordTriggers,
+} from './variable-engine.js';
+import {
+  runRegexPipeline,
+  extractRenderBlocks,
+  renderSafeProseHtml,
+  buildInteractiveIframeSrcdoc,
+} from './preview-engine.js';
+import { runFullQaAudit } from './qa-engine.js';
+import { createDemoCard } from './demo-card.js';
+
+const state = {
+  card: null,
+  liveStatData: {},
+  customPreviewMessage: `<thought>\nKiểm tra trạng thái thương cảng sau cơn mưa lớn.\n</thought>\n\n<content>\nTiếng bước chân vang lên trên bến gỗ §h#d4a853Thương Cảng Ánh Trăng§h. Thuyền trưởng §nCassian|Chỉ huy tàu tuần tra Hắc Ưng§n ngẩng đầu nhìn bóng người vừa bước ra khỏi quán rượu.\n</content>\n\n<UpdateVariable>\n<JSONPatch>\n[\n  {"op": "delta", "path": "/Nhân_vật/HP", "value": -10},\n  {"op": "replace", "path": "/Thế_giới/Năm_AN", "value": 990},\n  {"op": "insert", "path": "/Nhân_vật/Túi_đồ/-", "value": "Giấy thông hành dấu sáp đỏ"}\n]\n</JSONPatch>\n</UpdateVariable>`,
+  selectedPreviewSource: 'first_mes',
+  selectedEntryId: null,
+  wbFilter: 'all',
+  wbSearch: '',
+  bridgeLogs: [],
+  activeBridgeIds: new Map(),
+  lastQa: null,
+};
+
+const $ = (sel) => document.querySelector(sel);
+const $$ = (sel) => [...document.querySelectorAll(sel)];
+
+function toast(msg, type = 'info') {
+  const wrap = $('#toast-container');
+  const el = document.createElement('div');
+  el.className = 'toast';
+  if (type === 'err') el.style.borderLeftColor = 'var(--err)';
+  if (type === 'ok') el.style.borderLeftColor = 'var(--ok)';
+  el.textContent = msg;
+  wrap.appendChild(el);
+  setTimeout(() => el.remove(), 3400);
+}
+
+function switchTab(tabName) {
+  $$('.nav-tab').forEach((btn) => btn.classList.toggle('active', btn.dataset.tab === tabName));
+  $$('.tab-panel').forEach((p) => p.classList.toggle('active', p.id === `tab-${tabName}`));
+  if (tabName === 'preview') renderPreview();
+  if (tabName === 'worldbook') renderWorldbook();
+  if (tabName === 'variables') renderVariableLab();
+  if (tabName === 'meta') renderMetaWorkspace();
+  if (tabName === 'qa') renderQaDashboard();
+}
+
+function loadCard(rawJson, sourceMeta = {}) {
+  state.card = normalizeCardData(rawJson, sourceMeta);
+  const initRes = initializeVariablesFromCard(state.card);
+  state.liveStatData = deepClone(initRes.statData);
+  state.selectedPreviewSource = 'first_mes';
+  const entries = state.card.data.character_book?.entries || [];
+  state.selectedEntryId = entries.length ? entries[0].id : null;
+  state.bridgeLogs = [];
+
+  updateHeaderBadges();
+  renderPreview();
+  renderWorldbook();
+  renderVariableLab();
+  renderMetaWorkspace();
+  renderQaDashboard();
+}
+
+function updateHeaderBadges() {
+  const d = state.card.data;
+  const entries = d.character_book?.entries || [];
+  $('#card-badge').textContent = `${d.name} · ${state.card.spec || 'CCv3'}`;
+  $('#count-entries').textContent = entries.length;
+  $('#count-vars').textContent = Object.keys(state.liveStatData || {}).length;
+  $('#count-regex').textContent = (d.extensions?.regex_scripts || []).length;
+  $('#count-scripts').textContent = (d.extensions?.tavern_helper?.scripts || []).length;
+
+  const qa = runFullQaAudit(state.card, state.liveStatData);
+  state.lastQa = qa;
+  const qaPill = $('#count-qa');
+  const totalBad = qa.counts.CRITICAL + qa.counts.MAJOR;
+  qaPill.textContent = totalBad > 0 ? `${totalBad} lỗi` : 'OK';
+  qaPill.className = `pill ${qa.counts.CRITICAL > 0 ? 'pill-err' : qa.counts.MAJOR > 0 ? 'pill-warn' : 'pill-ok'}`;
+}
+
+/* ===========================
+   TAB 1: LIVE PREVIEW ENGINE
+   =========================== */
+
+function populatePreviewSources() {
+  const sel = $('#preview-source-select');
+  const d = state.card.data;
+  const opts = [
+    { value: 'first_mes', label: 'first_mes (Lời mở đầu / StarterUI)' },
+    ...(d.alternate_greetings || []).map((_, idx) => ({
+      value: `alt_${idx}`,
+      label: `alternate_greetings[${idx}]`,
+    })),
+    { value: 'custom', label: 'Tin nhắn Test tùy chỉnh (Văn Sắc / Patch)' },
+  ];
+  sel.innerHTML = opts.map((o) => `<option value="${o.value}">${escapeHtml(o.label)}</option>`).join('');
+  if (opts.some((o) => o.value === state.selectedPreviewSource)) {
+    sel.value = state.selectedPreviewSource;
+  } else {
+    state.selectedPreviewSource = 'first_mes';
+    sel.value = 'first_mes';
+  }
+}
+
+function getPreviewSourceText() {
+  const d = state.card.data;
+  if (state.selectedPreviewSource === 'first_mes') return d.first_mes || '';
+  if (state.selectedPreviewSource.startsWith('alt_')) {
+    const idx = Number(state.selectedPreviewSource.slice(4));
+    return (d.alternate_greetings || [])[idx] || '';
+  }
+  return state.customPreviewMessage || '';
+}
+
+function setPreviewSourceText(val) {
+  const d = state.card.data;
+  if (state.selectedPreviewSource === 'first_mes') d.first_mes = val;
+  else if (state.selectedPreviewSource.startsWith('alt_')) {
+    const idx = Number(state.selectedPreviewSource.slice(4));
+    d.alternate_greetings[idx] = val;
+  } else {
+    state.customPreviewMessage = val;
+  }
+}
+
+function renderPreview() {
+  if (!state.card) return;
+  populatePreviewSources();
+
+  const d = state.card.data;
+  $('#preview-char-name').textContent = d.nickname || d.name || 'Character';
+  $('#preview-char-meta').textContent = `${state.card.spec} · Worldbook: ${d.extensions?.world || '(chưa liên kết)'}`;
+
+  const avatarEl = $('#preview-avatar');
+  if (state.card.avatarUrl) {
+    avatarEl.innerHTML = `<img src="${state.card.avatarUrl}" alt="Avatar" />`;
+  } else {
+    avatarEl.textContent = (d.name || 'ST').slice(0, 2).toUpperCase();
+  }
+
+  const rawText = getPreviewSourceText();
+  $('#preview-raw-textarea').value = rawText;
+
+  const regexScripts = d.extensions?.regex_scripts || [];
+  const simDomPurify = $('#chk-dompurify').checked;
+  const rxRes = runRegexPipeline(rawText, regexScripts, { plane: 'display', placement: 2, depth: 0 });
+  const { blocks, rawScriptWarnings } = extractRenderBlocks(rxRes.text);
+
+  // Warnings
+  const allWarnings = [...rxRes.warnings, ...rawScriptWarnings];
+  $('#preview-warnings').innerHTML = allWarnings
+    .map((w) => `<div class="alert alert-warn">⚠️ ${escapeHtml(w)}</div>`)
+    .join('');
+
+  // Render blocks
+  const outEl = $('#preview-render-output');
+  outEl.innerHTML = '';
+  state.activeBridgeIds.clear();
+
+  if (blocks.length === 0) {
+    outEl.innerHTML = '<div class="empty-muted">Nội dung trống. Bấm "✏️ Sửa nguồn" hoặc chọn nguồn khác để xem trước.</div>';
+  } else {
+    blocks.forEach((blk, idx) => {
+      if (blk.type === 'prose') {
+        const div = document.createElement('div');
+        div.innerHTML = renderSafeProseHtml(blk.content, { simulateDomPurify: simDomPurify });
+        outEl.appendChild(div);
+      } else if (blk.type === 'html_iframe') {
+        const bridgeId = `bridge_${Date.now()}_${idx}`;
+        const wrap = document.createElement('div');
+        wrap.className = 'st-iframe-wrap';
+        const iframe = document.createElement('iframe');
+        iframe.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals');
+        iframe.srcdoc = buildInteractiveIframeSrcdoc(blk.content, state.liveStatData, bridgeId);
+        wrap.appendChild(iframe);
+        outEl.appendChild(wrap);
+        state.activeBridgeIds.set(bridgeId, iframe);
+      }
+    });
+  }
+
+  // Regex trace
+  const traceEl = $('#preview-regex-trace');
+  if (rxRes.trace.length === 0) {
+    traceEl.innerHTML = '<div class="empty-muted">Không có Regex display nào đang bật.</div>';
+  } else {
+    traceEl.innerHTML = rxRes.trace
+      .map(
+        (t) => `<div class="trace-row">
+          <span>${t.changed ? '✅' : '▫️'} ${escapeHtml(t.name)}</span>
+          <span class="pill ${t.elapsedMs > 50 ? 'pill-err' : ''}">${t.elapsedMs}ms</span>
+        </div>`
+      )
+      .join('');
+  }
+
+  renderLiveVarsBox();
+  renderBridgeLog();
+}
+
+function renderLiveVarsBox() {
+  const pretty = JSON.stringify(state.liveStatData || {}, null, 2);
+  $('#live-vars-preview').textContent = pretty;
+  const editor = $('#varlab-json-editor');
+  if (editor && document.activeElement !== editor) {
+    editor.value = pretty;
+  }
+  $('#count-vars').textContent = Object.keys(state.liveStatData || {}).length;
+}
+
+function addBridgeLog(level, message) {
+  const time = new Date().toLocaleTimeString('vi-VN', { hour12: false });
+  state.bridgeLogs.unshift({ time, level, message });
+  if (state.bridgeLogs.length > 40) state.bridgeLogs.pop();
+  renderBridgeLog();
+}
+
+function renderBridgeLog() {
+  const el = $('#bridge-log');
+  if (!state.bridgeLogs.length) {
+    el.innerHTML = '<div class="empty-muted">Chưa có tương tác từ iframe...</div>';
+    return;
+  }
+  el.innerHTML = state.bridgeLogs
+    .map((item) => `<div class="log-item ${item.level}"><strong>[${item.time}]</strong> ${escapeHtml(item.message)}</div>`)
+    .join('');
+}
+
+// Listen to interactive iframe bridge messages
+window.addEventListener('message', (event) => {
+  const msg = event.data;
+  if (!msg || !msg.__stStudioBridge) return;
+  const iframe = state.activeBridgeIds.get(msg.bridgeId);
+
+  if (msg.type === 'resize' && iframe && msg.payload?.height) {
+    iframe.style.height = `${msg.payload.height}px`;
+  } else if (msg.type === 'vars_updated') {
+    state.liveStatData = deepClone(msg.payload.stat_data || {});
+    renderLiveVarsBox();
+    addBridgeLog('ok', `${msg.payload.api}() cập nhật stat_data thành công!`);
+    toast('Biến stat_data vừa được cập nhật từ giao diện tương tác!', 'ok');
+  } else if (msg.type === 'slash') {
+    addBridgeLog('ok', `triggerSlash: ${msg.payload.cmd}`);
+  } else if (msg.type === 'chat_op') {
+    addBridgeLog('ok', `${msg.payload.api}(${msg.payload.count} tin nhắn)`);
+  } else if (msg.type === 'log') {
+    addBridgeLog(msg.payload.level || 'info', msg.payload.msg);
+  }
+});
+
+/* ===========================
+   TAB 2: WORLDBOOK EXPLORER
+   =========================== */
+
+function getFilteredEntries() {
+  const entries = state.card?.data?.character_book?.entries || [];
+  const q = state.wbSearch.trim().toLowerCase();
+
+  return entries
+    .filter((e) => {
+      if (state.wbFilter === 'enabled' && !e.enabled) return false;
+      if (state.wbFilter === 'disabled' && e.enabled) return false;
+      if (state.wbFilter === 'constant' && !e.constant) return false;
+      if (state.wbFilter === 'ejs' && !/<%|@@(?:preprocessing|generate_before|always_enabled)/i.test(e.content || '')) return false;
+      if (state.wbFilter === 'depth01' && !(e.extensions?.position === 4 && (e.extensions?.depth === 0 || e.extensions?.depth === 1))) return false;
+      if (state.wbFilter === 'initvar' && !(e.comment || '').toLowerCase().includes('initvar')) return false;
+
+      if (!q) return true;
+      return (
+        String(e.id).includes(q) ||
+        (e.comment || '').toLowerCase().includes(q) ||
+        (e.keys || []).some((k) => k.toLowerCase().includes(q)) ||
+        (e.content || '').toLowerCase().includes(q)
+      );
+    })
+    .sort((a, b) => (a.insertion_order ?? 100) - (b.insertion_order ?? 100));
+}
+
+function renderWorldbook() {
+  if (!state.card) return;
+  const allEntries = state.card.data.character_book?.entries || [];
+  const filtered = getFilteredEntries();
+  const constTokens = allEntries
+    .filter((e) => e.enabled && e.constant)
+    .reduce((sum, e) => sum + estimateTokens(e.content), 0);
+  const budget = state.card.data.character_book?.token_budget || 2048;
+
+  $('#wb-stats-bar').innerHTML = `
+    <span>Hiển thị ${filtered.length}/${allEntries.length}</span>
+    <span>Constant: <strong>${formatNumber(constTokens)}</strong> / ${formatNumber(budget)} tok</span>
+  `;
+
+  const listEl = $('#wb-entry-list');
+  if (!filtered.length) {
+    listEl.innerHTML = '<div class="empty-muted">Không có entry nào khớp bộ lọc.</div>';
+  } else {
+    listEl.innerHTML = filtered
+      .map((e) => {
+        const isEjs = /<%|@@(?:preprocessing|generate_before|always_enabled)/i.test(e.content || '');
+        const isD01 = e.extensions?.position === 4 && (e.extensions?.depth === 0 || e.extensions?.depth === 1);
+        const tok = estimateTokens(e.content);
+        const active = e.id === state.selectedEntryId ? 'active' : '';
+        return `<button class="wb-item ${active}" data-id="${escapeHtml(String(e.id))}">
+          <div class="wb-item-top">
+            <span class="dot ${e.enabled ? 'dot-on' : 'dot-off'}"></span>
+            <span class="wb-item-title">${escapeHtml(e.comment || `Entry #${e.id}`)}</span>
+          </div>
+          <div class="wb-item-meta">
+            <span class="mini-badge">#${escapeHtml(String(e.id))}</span>
+            <span class="mini-badge">ord:${e.insertion_order ?? 100}</span>
+            ${e.constant ? '<span class="mini-badge const">CONST</span>' : ''}
+            ${isEjs ? '<span class="mini-badge ejs">EJS</span>' : ''}
+            ${isD01 ? `<span class="mini-badge depth">@D${e.extensions.depth}</span>` : ''}
+            <span class="mini-badge">${tok}t</span>
+          </div>
+        </button>`;
+      })
+      .join('');
+
+    listEl.querySelectorAll('.wb-item').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const idStr = btn.dataset.id;
+        const found = allEntries.find((x) => String(x.id) === idStr);
+        if (found) {
+          state.selectedEntryId = found.id;
+          renderWorldbook();
+        }
+      });
+    });
+  }
+
+  renderWorldbookEditor();
+}
+
+function renderWorldbookEditor() {
+  const pane = $('#wb-editor-pane');
+  const entries = state.card.data.character_book?.entries || [];
+  const entry = entries.find((e) => e.id === state.selectedEntryId);
+
+  if (!entry) {
+    pane.innerHTML = '<div class="empty-state">Chọn một Entry bên trái để đọc, sửa hoặc chạy thử EJS.</div>';
+    return;
+  }
+
+  const pos = entry.extensions?.position ?? 0;
+  const depth = entry.extensions?.depth ?? 4;
+  const role = entry.extensions?.role ?? 0;
+  const selLogic = entry.extensions?.selectiveLogic ?? 0;
+  const tok = estimateTokens(entry.content);
+
+  pane.innerHTML = `
+    <div class="section-head">
+      <div>
+        <h2 style="margin:0;font-size:17px">${escapeHtml(entry.comment || `Entry #${entry.id}`)}</h2>
+        <div class="hint-text" style="margin:2px 0 0">ID: ${escapeHtml(String(entry.id))} · Ước tính: <strong>${formatNumber(tok)} tokens</strong> · ${entry.content.length} ký tự</div>
+      </div>
+      <div class="toolbar-group">
+        <button class="btn btn-xs btn-accent" id="btn-test-entry-ejs">⚡ Chạy thử EJS Entry này</button>
+        <button class="btn btn-xs btn-secondary" id="btn-dup-entry">Nhân bản</button>
+        <button class="btn btn-xs btn-danger" id="btn-del-entry">Xóa</button>
+      </div>
+    </div>
+
+    <div class="entry-form-grid">
+      <div class="field-group" style="grid-column: span 2">
+        <label>Tên Entry (comment — dùng cho getwi)</label>
+        <input type="text" id="ed-comment" value="${escapeHtml(entry.comment || '')}" />
+      </div>
+      <div class="field-group">
+        <label>Position</label>
+        <select id="ed-position">
+          ${[0, 1, 2, 3, 4, 5, 6, 7]
+            .map((p) => `<option value="${p}" ${pos === p ? 'selected' : ''}>${POSITION_LABELS[p]}</option>`)
+            .join('')}
+        </select>
+      </div>
+      <div class="field-group">
+        <label>Order (insertion_order)</label>
+        <input type="number" id="ed-order" value="${entry.insertion_order ?? 100}" />
+      </div>
+      <div class="field-group">
+        <label>Depth (@D)</label>
+        <input type="number" id="ed-depth" value="${depth}" min="0" />
+      </div>
+      <div class="field-group">
+        <label>Role</label>
+        <select id="ed-role">
+          <option value="0" ${role === 0 || role === 'system' ? 'selected' : ''}>system (0)</option>
+          <option value="1" ${role === 1 || role === 'user' ? 'selected' : ''}>user (1)</option>
+          <option value="2" ${role === 2 || role === 'assistant' ? 'selected' : ''}>assistant (2)</option>
+        </select>
+      </div>
+      <div class="field-group">
+        <label>Selective Logic</label>
+        <select id="ed-sel-logic">
+          ${[0, 1, 2, 3]
+            .map((l) => `<option value="${l}" ${selLogic === l ? 'selected' : ''}>${SELECTIVE_LOGIC_LABELS[l]}</option>`)
+            .join('')}
+        </select>
+      </div>
+    </div>
+
+    <div class="entry-form-grid">
+      <div class="field-group">
+        <label>Từ khóa chính (keys — cách nhau bằng dấu phẩy)</label>
+        <input type="text" id="ed-keys" value="${escapeHtml((entry.keys || []).join(', '))}" />
+      </div>
+      <div class="field-group">
+        <label>Từ khóa phụ (secondary_keys)</label>
+        <input type="text" id="ed-sec-keys" value="${escapeHtml((entry.secondary_keys || []).join(', '))}" />
+      </div>
+    </div>
+
+    <div class="checkbox-row">
+      <label><input type="checkbox" id="ed-enabled" ${entry.enabled ? 'checked' : ''} /> <strong>Bật (enabled)</strong></label>
+      <label><input type="checkbox" id="ed-constant" ${entry.constant ? 'checked' : ''} /> Constant (luôn bật)</label>
+      <label><input type="checkbox" id="ed-selective" ${entry.selective ? 'checked' : ''} /> Selective</label>
+      <label><input type="checkbox" id="ed-ignore-budget" ${entry.extensions?.ignore_budget ? 'checked' : ''} /> ignoreBudget</label>
+      <label><input type="checkbox" id="ed-prev-rec" ${entry.extensions?.prevent_recursion ? 'checked' : ''} /> prevent_recursion</label>
+      <label><input type="checkbox" id="ed-excl-rec" ${entry.extensions?.exclude_recursion ? 'checked' : ''} /> exclude_recursion</label>
+    </div>
+
+    <div class="field-group">
+      <label>Nội dung Entry (content)</label>
+      <textarea id="ed-content" class="code-textarea" rows="16" spellcheck="false">${escapeHtml(entry.content || '')}</textarea>
+    </div>
+
+    <div id="entry-ejs-preview" class="result-box"></div>
+  `;
+
+  // Bind live editing
+  const syncField = () => {
+    entry.comment = $('#ed-comment').value;
+    const newPos = Number($('#ed-position').value);
+    entry.extensions.position = newPos;
+    entry.position = newPos === 1 ? 'after_char' : 'before_char';
+    entry.insertion_order = Number($('#ed-order').value) || 0;
+    entry.extensions.depth = Number($('#ed-depth').value) || 0;
+    entry.extensions.role = Number($('#ed-role').value) || 0;
+    entry.extensions.selectiveLogic = Number($('#ed-sel-logic').value) || 0;
+    entry.keys = $('#ed-keys').value.split(',').map((s) => s.trim()).filter(Boolean);
+    entry.secondary_keys = $('#ed-sec-keys').value.split(',').map((s) => s.trim()).filter(Boolean);
+    entry.enabled = $('#ed-enabled').checked;
+    entry.constant = $('#ed-constant').checked;
+    entry.selective = $('#ed-selective').checked;
+    entry.extensions.ignore_budget = $('#ed-ignore-budget').checked;
+    entry.extensions.prevent_recursion = $('#ed-prev-rec').checked;
+    entry.extensions.exclude_recursion = $('#ed-excl-rec').checked;
+    entry.content = $('#ed-content').value;
+    updateHeaderBadges();
+    renderWorldbookListOnly();
+  };
+
+  ['#ed-comment', '#ed-position', '#ed-order', '#ed-depth', '#ed-role', '#ed-sel-logic', '#ed-keys', '#ed-sec-keys', '#ed-enabled', '#ed-constant', '#ed-selective', '#ed-ignore-budget', '#ed-prev-rec', '#ed-excl-rec', '#ed-content'].forEach((id) => {
+    const el = $(id);
+    el.addEventListener(el.tagName === 'INPUT' && el.type === 'checkbox' ? 'change' : 'input', syncField);
+  });
+
+  $('#btn-test-entry-ejs').addEventListener('click', async () => {
+    const outBox = $('#entry-ejs-preview');
+    const charLoreBook = state.card.data.character_book?.name || state.card.data.extensions?.world || '';
+    const res = await evaluateEjsTemplate(entry.content, {
+      entries: state.card.data.character_book?.entries || [],
+      charLoreBook,
+      variables: { stat_data: deepClone(state.liveStatData) },
+    });
+    outBox.innerHTML = `
+      <div class="result-item">
+        <div class="result-item-head">
+          <span>${res.ok ? '✅ Render EJS thành công' : '❌ Lỗi thực thi EJS'}</span>
+          <span class="pill">${estimateTokens(res.output)} tokens</span>
+        </div>
+        ${res.error ? `<div class="alert alert-err" style="margin-top:8px">${escapeHtml(res.error)}</div>` : ''}
+        ${res.warnings.map((w) => `<div class="alert alert-warn" style="margin-top:6px">⚠️ ${escapeHtml(w)}</div>`).join('')}
+        ${res.pulledEntries.length ? `<div class="hint-text" style="margin-top:6px">Đã kéo via getwi(): ${res.pulledEntries.map((p) => `<code>${escapeHtml(p.comment)}</code>`).join(', ')}</div>` : ''}
+        <div class="result-output">${escapeHtml(res.output || '(Chuỗi rỗng — không bơm nội dung vào prompt với bộ biến hiện tại)')}</div>
+      </div>
+    `;
+  });
+
+  $('#btn-dup-entry').addEventListener('click', () => {
+    const copy = deepClone(entry);
+    const maxId = entries.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0);
+    copy.id = maxId + 1;
+    copy.comment = `${copy.comment} (Copy)`;
+    entries.push(copy);
+    state.selectedEntryId = copy.id;
+    updateHeaderBadges();
+    renderWorldbook();
+    toast('Đã nhân bản entry.', 'ok');
+  });
+
+  $('#btn-del-entry').addEventListener('click', () => {
+    const idx = entries.findIndex((x) => x.id === entry.id);
+    if (idx !== -1) {
+      entries.splice(idx, 1);
+      state.selectedEntryId = entries[0]?.id ?? null;
+      updateHeaderBadges();
+      renderWorldbook();
+      toast('Đã xóa entry.');
+    }
+  });
+}
+
+function renderWorldbookListOnly() {
+  const allEntries = state.card.data.character_book?.entries || [];
+  const filtered = getFilteredEntries();
+  const listEl = $('#wb-entry-list');
+  listEl.querySelectorAll('.wb-item').forEach((btn) => {
+    const found = filtered.find((x) => String(x.id) === btn.dataset.id);
+    if (found) {
+      btn.querySelector('.wb-item-title').textContent = found.comment || `Entry #${found.id}`;
+      btn.querySelector('.dot').className = `dot ${found.enabled ? 'dot-on' : 'dot-off'}`;
+    }
+  });
+  const constTokens = allEntries
+    .filter((e) => e.enabled && e.constant)
+    .reduce((sum, e) => sum + estimateTokens(e.content), 0);
+  const budget = state.card.data.character_book?.token_budget || 2048;
+  $('#wb-stats-bar').innerHTML = `
+    <span>Hiển thị ${filtered.length}/${allEntries.length}</span>
+    <span>Constant: <strong>${formatNumber(constTokens)}</strong> / ${formatNumber(budget)} tok</span>
+  `;
+}
+
+/* ===========================
+   TAB 3: VARIABLE TEST LAB
+   =========================== */
+
+function renderVariableLab() {
+  if (!state.card) return;
+  const initRes = initializeVariablesFromCard(state.card);
+
+  // Diagnostics for [initvar]
+  const diagEl = $('#initvar-diagnostics');
+  const msgs = [];
+  if (initRes.errors.length === 0 && initRes.warnings.length === 0) {
+    msgs.push(`<div class="alert alert-ok">✅ Parse YAML từ <strong>${escapeHtml(initRes.entryComment || 'initvar')}</strong> sạch 100% (không lỗi Colon Trap, đã đặt enabled: false).</div>`);
+  }
+  initRes.errors.forEach((e) => msgs.push(`<div class="alert alert-err">❌ ${escapeHtml(e.message)}</div>`));
+  initRes.warnings.forEach((w) => msgs.push(`<div class="alert ${w.severity === 'CRITICAL' ? 'alert-err' : 'alert-warn'}">⚠️ ${escapeHtml(w.message)}</div>`));
+  diagEl.innerHTML = msgs.join('');
+
+  $('#varlab-json-editor').value = JSON.stringify(state.liveStatData, null, 2);
+
+  // 4-Way Reconciliation Table
+  const recon = buildFourWayReconciliation(state.card, state.liveStatData);
+  $('#recon-summary').innerHTML = `
+    <div class="kpi-card"><div class="kpi-val">${recon.summary.total}</div><div class="kpi-lbl">Tổng đường dẫn biến</div></div>
+    <div class="kpi-card"><div class="kpi-val" style="color:var(--ok)">${recon.summary.ok}</div><div class="kpi-lbl">Đồng bộ OK</div></div>
+    <div class="kpi-card"><div class="kpi-val" style="color:${recon.summary.warnings ? 'var(--warn)' : 'var(--ok)'}">${recon.summary.warnings}</div><div class="kpi-lbl">Lệch / Cần xem</div></div>
+    <div class="kpi-card"><div class="kpi-val">${recon.schemaInfo.hasSchema ? 'Có' : 'Không'}</div><div class="kpi-lbl">Zod Schema</div></div>
+  `;
+
+  const tbody = $('#recon-table tbody');
+  if (!recon.rows.length) {
+    tbody.innerHTML = '<tr><td colspan="7" class="empty-muted">Chưa có biến nào trong thẻ này.</td></tr>';
+  } else {
+    tbody.innerHTML = recon.rows
+      .map((r) => {
+        const valPreview = r.isContainer
+          ? '{...}'
+          : r.value === undefined
+            ? '—'
+            : JSON.stringify(r.value).slice(0, 32);
+        const badgeCls = r.status === 'OK' ? 'pill-ok' : r.status === 'MISSING_SCHEMA' ? 'pill-warn' : 'pill-err';
+        return `<tr>
+          <td><code>${escapeHtml(r.path)}</code></td>
+          <td><code>${escapeHtml(valPreview)}</code></td>
+          <td>${r.inInitvar ? '✅' : '❌'}</td>
+          <td>${r.inSchema === null ? '—' : r.inSchema ? '✅' : '⚠️'}</td>
+          <td>${r.inMvuRules ? '✅' : '▫️'}</td>
+          <td>${r.inEjs ? `✅ (${r.ejsEntries.length})` : '▫️'}</td>
+          <td><span class="pill ${badgeCls}" title="${escapeHtml(r.note)}">${r.status === 'OK' ? 'OK' : escapeHtml(r.note)}</span></td>
+        </tr>`;
+      })
+      .join('');
+  }
+}
+
+async function runBatchEjsTest() {
+  const outEl = $('#ejs-batch-results');
+  const res = await evaluateAllEjsEntries(state.card, state.liveStatData);
+  if (!res.results.length) {
+    outEl.innerHTML = '<div class="empty-muted">Card này không có entry EJS nào.</div>';
+    return res;
+  }
+
+  outEl.innerHTML = res.results
+    .map((r) => {
+      const ok = r.ok && r.decoratorIssues.length === 0;
+      return `<div class="result-item">
+        <div class="result-item-head">
+          <span>${ok ? '✅' : '❌'} ${escapeHtml(r.comment)}</span>
+          <div class="toolbar-group">
+            ${r.pulledEntries.length ? `<span class="pill pill-accent">getwi: ${r.pulledEntries.length}</span>` : ''}
+            <span class="pill">${r.tokens} tok</span>
+          </div>
+        </div>
+        ${r.decoratorIssues.map((d) => `<div class="alert alert-err" style="margin-top:6px">🚫 ${escapeHtml(d.message)}</div>`).join('')}
+        ${r.error ? `<div class="alert alert-err" style="margin-top:6px">❌ ${escapeHtml(r.error)}</div>` : ''}
+        ${r.warnings.map((w) => `<div class="alert alert-warn" style="margin-top:6px">⚠️ ${escapeHtml(w)}</div>`).join('')}
+        ${r.pulledEntries.length ? `<div class="hint-text" style="margin-top:6px">Đã kéo: ${r.pulledEntries.map((p) => `<code>${escapeHtml(p.comment)}</code> (${p.tokens}t)`).join(', ')}</div>` : ''}
+        <div class="result-output">${escapeHtml(r.output || '(Không xuất nội dung với bộ biến hiện tại)')}</div>
+      </div>`;
+    })
+    .join('');
+
+  return res;
+}
+
+function runKeywordSim() {
+  const text = $('#kw-sim-input').value;
+  const res = simulateKeywordTriggers(state.card, text);
+  const el = $('#kw-sim-results');
+  if (!res.triggered.length) {
+    el.innerHTML = '<div class="empty-muted">Không có entry Worldbook nào được kích hoạt bởi câu mẫu này.</div>';
+    return;
+  }
+  el.innerHTML = `
+    <div class="alert ${res.overBudget ? 'alert-warn' : 'alert-ok'}">
+      Kích hoạt <strong>${res.triggered.length}</strong> entries · Tổng ước tính: <strong>${formatNumber(res.totalTokens)}</strong> / ${formatNumber(res.budget)} tokens
+    </div>
+    ${res.triggered
+      .map(
+        (t) => `<div class="trace-row">
+          <span><strong>${escapeHtml(t.entry.comment)}</strong> ${t.matchedKeys.length ? `<span class="hint-text">(${escapeHtml(t.matchedKeys.join(', '))})</span>` : ''}</span>
+          <span class="pill ${t.reason === 'constant' ? 'pill-accent' : 'pill-ok'}">${t.reason} · ${estimateTokens(t.entry.content)}t</span>
+        </div>`
+      )
+      .join('')}
+  `;
+}
+
+/* ===========================
+   TAB 4: META, REGEX & SCRIPTS
+   =========================== */
+
+function renderMetaWorkspace() {
+  if (!state.card) return;
+  const d = state.card.data;
+  const bookName = d.character_book?.name || '';
+  const mismatchWorld = bookName && d.extensions?.world !== bookName;
+
+  $('#sub-meta-card').innerHTML = `
+    <div class="card-box" style="max-width:960px">
+      <div class="section-head">
+        <h3>Thông Tin Cốt Lõi Character Card (${escapeHtml(state.card.spec)})</h3>
+        ${mismatchWorld ? `<button class="btn btn-xs btn-accent" id="btn-sync-world">⚡ Đồng bộ extensions.world = "${escapeHtml(bookName)}"</button>` : ''}
+      </div>
+      <div class="entry-form-grid">
+        <div class="field-group"><label>Tên nhân vật (name)</label><input type="text" id="meta-name" value="${escapeHtml(d.name || '')}" /></div>
+        <div class="field-group"><label>Biệt danh V3 (nickname)</label><input type="text" id="meta-nick" value="${escapeHtml(d.nickname || '')}" /></div>
+        <div class="field-group"><label>Tác giả (creator)</label><input type="text" id="meta-creator" value="${escapeHtml(d.creator || '')}" /></div>
+        <div class="field-group"><label>Phiên bản (character_version)</label><input type="text" id="meta-ver" value="${escapeHtml(d.character_version || '')}" /></div>
+        <div class="field-group"><label>extensions.world</label><input type="text" id="meta-ext-world" value="${escapeHtml(d.extensions?.world || '')}" /></div>
+        <div class="field-group"><label>character_book.name</label><input type="text" id="meta-book-name" value="${escapeHtml(bookName)}" /></div>
+      </div>
+      <div class="field-group" style="margin-top:10px"><label>Description</label><textarea id="meta-desc" class="code-textarea" rows="5">${escapeHtml(d.description || '')}</textarea></div>
+      <div class="field-group" style="margin-top:10px"><label>Personality</label><textarea id="meta-pers" class="code-textarea" rows="3">${escapeHtml(d.personality || '')}</textarea></div>
+      <div class="field-group" style="margin-top:10px"><label>Scenario</label><textarea id="meta-scen" class="code-textarea" rows="3">${escapeHtml(d.scenario || '')}</textarea></div>
+      <div class="field-group" style="margin-top:10px"><label>Creator Notes</label><textarea id="meta-notes" class="code-textarea" rows="4">${escapeHtml(d.creator_notes || '')}</textarea></div>
+    </div>
+  `;
+
+  if (mismatchWorld) {
+    $('#btn-sync-world').addEventListener('click', () => {
+      d.extensions.world = bookName;
+      updateHeaderBadges();
+      renderMetaWorkspace();
+      toast('Đã đồng bộ extensions.world khớp với character_book.name!', 'ok');
+    });
+  }
+
+  const bindMeta = (id, fn) => $(id).addEventListener('input', (e) => { fn(e.target.value); updateHeaderBadges(); });
+  bindMeta('#meta-name', (v) => (d.name = v));
+  bindMeta('#meta-nick', (v) => (d.nickname = v));
+  bindMeta('#meta-creator', (v) => (d.creator = v));
+  bindMeta('#meta-ver', (v) => (d.character_version = v));
+  bindMeta('#meta-ext-world', (v) => (d.extensions.world = v));
+  bindMeta('#meta-book-name', (v) => (d.character_book.name = v));
+  bindMeta('#meta-desc', (v) => (d.description = v));
+  bindMeta('#meta-pers', (v) => (d.personality = v));
+  bindMeta('#meta-scen', (v) => (d.scenario = v));
+  bindMeta('#meta-notes', (v) => (d.creator_notes = v));
+
+  // Subpanel: Regex Dual-Plane Studio
+  const regexScripts = d.extensions?.regex_scripts || [];
+  $('#sub-meta-regex').innerHTML = `
+    <div class="varlab-grid" style="padding:0;height:auto">
+      <div class="varlab-col">
+        <div class="card-box">
+          <div class="section-head">
+            <h3>Danh Sách Regex Gắn Kèm Card (${regexScripts.length})</h3>
+            <button class="btn btn-xs btn-primary" id="btn-add-regex">+ Thêm Regex</button>
+          </div>
+          <div class="stack-list" id="regex-list-editor">
+            ${
+              regexScripts.length
+                ? regexScripts
+                    .map(
+                      (r, idx) => `<div class="result-item">
+                        <div class="result-item-head">
+                          <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+                            <input type="checkbox" class="rx-toggle" data-idx="${idx}" ${!r.disabled ? 'checked' : ''} />
+                            <span>${escapeHtml(r.scriptName || `Regex #${idx + 1}`)}</span>
+                          </label>
+                          <div class="toolbar-group">
+                            <span class="pill ${r.promptOnly ? 'pill-accent' : ''}">${r.promptOnly ? 'promptOnly' : ''}${r.markdownOnly ? ' markdownOnly' : ''}</span>
+                            <button class="btn btn-xs btn-danger rx-del" data-idx="${idx}">Xóa</button>
+                          </div>
+                        </div>
+                        <div class="field-group" style="margin-top:8px">
+                          <label>findRegex</label>
+                          <input type="text" class="rx-find" data-idx="${idx}" value="${escapeHtml(r.findRegex || '')}" />
+                        </div>
+                        <div class="field-group" style="margin-top:6px">
+                          <label>replaceString</label>
+                          <textarea class="code-textarea rx-rep" data-idx="${idx}" rows="3">${escapeHtml(r.replaceString || '')}</textarea>
+                        </div>
+                      </div>`
+                    )
+                    .join('')
+                : '<div class="empty-muted">Chưa có Regex nào trong Card.</div>'
+            }
+          </div>
+        </div>
+      </div>
+
+      <div class="varlab-col">
+        <div class="card-box">
+          <div class="section-head">
+            <h3>So Sánh Hai Mặt Phẳng (Prompt Plane vs Display Plane)</h3>
+            <button class="btn btn-xs btn-accent" id="btn-test-dual-regex">▶ Chạy So Sánh</button>
+          </div>
+          <textarea id="dual-regex-input" class="code-textarea" rows="6">${escapeHtml(state.customPreviewMessage)}</textarea>
+          <div id="dual-regex-output" class="result-box"></div>
+        </div>
+      </div>
+    </div>
+  `;
+
+  $('#btn-add-regex').addEventListener('click', () => {
+    regexScripts.push({
+      id: `rx-${Date.now()}`,
+      scriptName: 'Regex mới',
+      findRegex: '/<example>[\\s\\S]*?<\\/example>/gi',
+      replaceString: '',
+      trimStrings: [],
+      placement: [2],
+      disabled: false,
+      markdownOnly: false,
+      promptOnly: true,
+      runOnEdit: false,
+      substituteRegex: 0,
+      minDepth: 0,
+      maxDepth: null,
+    });
+    updateHeaderBadges();
+    renderMetaWorkspace();
+  });
+
+  $$('.rx-toggle').forEach((el) =>
+    el.addEventListener('change', () => {
+      regexScripts[Number(el.dataset.idx)].disabled = !el.checked;
+      updateHeaderBadges();
+    })
+  );
+  $$('.rx-find').forEach((el) =>
+    el.addEventListener('input', () => {
+      regexScripts[Number(el.dataset.idx)].findRegex = el.value;
+    })
+  );
+  $$('.rx-rep').forEach((el) =>
+    el.addEventListener('input', () => {
+      regexScripts[Number(el.dataset.idx)].replaceString = el.value;
+    })
+  );
+  $$('.rx-del').forEach((el) =>
+    el.addEventListener('click', () => {
+      regexScripts.splice(Number(el.dataset.idx), 1);
+      updateHeaderBadges();
+      renderMetaWorkspace();
+    })
+  );
+
+  $('#btn-test-dual-regex').addEventListener('click', () => {
+    const sample = $('#dual-regex-input').value;
+    const promptRes = runRegexPipeline(sample, regexScripts, { plane: 'prompt', placement: 2, depth: 0 });
+    const displayRes = runRegexPipeline(sample, regexScripts, { plane: 'display', placement: 2, depth: 0 });
+    $('#dual-regex-output').innerHTML = `
+      <div class="result-item">
+        <div class="result-item-head"><span>🧠 Prompt Plane (Gửi lên LLM)</span><span class="pill">${estimateTokens(promptRes.text)} tok</span></div>
+        <div class="result-output">${escapeHtml(promptRes.text)}</div>
+      </div>
+      <div class="result-item">
+        <div class="result-item-head"><span>👁 Display Plane (Hiển thị cho người chơi)</span><span class="pill">${estimateTokens(displayRes.text)} tok</span></div>
+        <div class="result-output">${escapeHtml(displayRes.text)}</div>
+      </div>
+    `;
+  });
+
+  // Subpanel: TavernHelper Scripts
+  const scripts = d.extensions?.tavern_helper?.scripts || [];
+  $('#sub-meta-scripts').innerHTML = `
+    <div class="card-box" style="max-width:980px">
+      <div class="section-head">
+        <h3>TavernHelper Scripts (${scripts.length})</h3>
+      </div>
+      <div class="stack-list">
+        ${
+          scripts.length
+            ? scripts
+                .map(
+                  (s, idx) => `<div class="result-item">
+                    <div class="result-item-head">
+                      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
+                        <input type="checkbox" class="th-toggle" data-idx="${idx}" ${s.enabled ? 'checked' : ''} />
+                        <span>${escapeHtml(s.name || `Script #${idx + 1}`)}</span>
+                      </label>
+                      <span class="pill">${escapeHtml(s.info || 'JS-Slash-Runner')}</span>
+                    </div>
+                    <textarea class="code-textarea th-code" data-idx="${idx}" rows="12" style="margin-top:8px" spellcheck="false">${escapeHtml(s.content || '')}</textarea>
+                  </div>`
+                )
+                .join('')
+            : '<div class="empty-muted">Card này không chứa TavernHelper script nào.</div>'
+        }
+      </div>
+    </div>
+  `;
+
+  $$('.th-toggle').forEach((el) =>
+    el.addEventListener('change', () => {
+      scripts[Number(el.dataset.idx)].enabled = el.checked;
+      updateHeaderBadges();
+    })
+  );
+  $$('.th-code').forEach((el) =>
+    el.addEventListener('input', () => {
+      scripts[Number(el.dataset.idx)].content = el.value;
+      updateHeaderBadges();
+    })
+  );
+}
+
+/* ===========================
+   TAB 5: QA 0..7 DASHBOARD
+   =========================== */
+
+function renderQaDashboard() {
+  if (!state.card) return;
+  const qa = runFullQaAudit(state.card, state.liveStatData);
+  state.lastQa = qa;
+
+  $('#qa-summary').innerHTML = `
+    <div class="kpi-card"><div class="kpi-val" style="color:${qa.passed ? 'var(--ok)' : 'var(--err)'}">${qa.passed ? 'PASS' : 'CẦN SỬA'}</div><div class="kpi-lbl">Trạng thái tổng</div></div>
+    <div class="kpi-card"><div class="kpi-val" style="color:var(--err)">${qa.counts.CRITICAL}</div><div class="kpi-lbl">CRITICAL (Chặn chạy)</div></div>
+    <div class="kpi-card"><div class="kpi-val" style="color:var(--warn)">${qa.counts.MAJOR}</div><div class="kpi-lbl">MAJOR (Nên sửa)</div></div>
+    <div class="kpi-card"><div class="kpi-val" style="color:var(--text-muted)">${qa.counts.MINOR}</div><div class="kpi-lbl">MINOR (Gợi ý)</div></div>
+  `;
+
+  const listEl = $('#qa-issue-list');
+  if (!qa.issues.length) {
+    listEl.innerHTML = '<div class="alert alert-ok">🛡 Xuất sắc! Không phát hiện bất kỳ lỗi nào trong toàn bộ 8 hạng mục QA 0–7.</div>';
+    return;
+  }
+
+  listEl.innerHTML = qa.issues
+    .map((item, idx) => {
+      const cls = item.severity === 'CRITICAL' ? 'pill-err' : item.severity === 'MAJOR' ? 'pill-warn' : '';
+      return `<div class="result-item">
+        <div class="result-item-head">
+          <div>
+            <span class="pill ${cls}">${item.severity}</span>
+            <span class="pill">${escapeHtml(item.category)}</span>
+            <strong style="margin-left:6px">${escapeHtml(item.title)}</strong>
+          </div>
+          ${item.target ? `<button class="btn btn-xs btn-secondary qa-jump" data-idx="${idx}">Đi tới sửa →</button>` : ''}
+        </div>
+        <div class="hint-text" style="margin:6px 0 0">${escapeHtml(item.detail)}</div>
+      </div>`;
+    })
+    .join('');
+
+  listEl.querySelectorAll('.qa-jump').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const target = qa.issues[Number(btn.dataset.idx)].target;
+      if (!target) return;
+      if (target.type === 'entry') {
+        state.selectedEntryId = target.id;
+        switchTab('worldbook');
+      } else if (target.type === 'variables') {
+        switchTab('variables');
+      } else if (target.type === 'regex') {
+        switchTab('meta');
+        activateMetaSubtab('meta-regex');
+      } else if (target.type === 'scripts') {
+        switchTab('meta');
+        activateMetaSubtab('meta-scripts');
+      } else if (target.type === 'meta') {
+        switchTab('meta');
+        activateMetaSubtab('meta-card');
+      } else if (target.type === 'worldbook') {
+        switchTab('worldbook');
+      }
+    });
+  });
+}
+
+function activateMetaSubtab(name) {
+  $$('.subtab').forEach((b) => b.classList.toggle('active', b.dataset.subtab === name));
+  $$('.subpanel').forEach((p) => p.classList.toggle('active', p.id === `sub-${name}`));
+}
+
+/* ===========================
+   FILE IMPORT & EVENT WIRING
+   =========================== */
+
+async function handleFileUpload(file) {
+  if (!file) return;
+  const lower = file.name.toLowerCase();
+  try {
+    if (lower.endsWith('.json')) {
+      const text = await file.text();
+      const json = JSON.parse(text);
+      loadCard(json, { filename: file.name });
+      toast(`Đã nạp "${file.name}" thành công!`, 'ok');
+    } else if (lower.endsWith('.png')) {
+      const buf = await file.arrayBuffer();
+      const { json, chunkUsed } = parsePngCardBuffer(buf);
+      const avatarUrl = URL.createObjectURL(file);
+      loadCard(json, { filename: file.name, avatarUrl });
+      toast(`Đã đọc ảnh PNG "${file.name}" (chunk: ${chunkUsed})!`, 'ok');
+    } else if (lower.endsWith('.charx')) {
+      const buf = await file.arrayBuffer();
+      const { json, avatarUrl } = await parseCharxBuffer(buf);
+      loadCard(json, { filename: file.name, avatarUrl });
+      toast(`Đã giải nén gói .charx "${file.name}"!`, 'ok');
+    } else {
+      toast('Định dạng chưa hỗ trợ. Vui lòng chọn .json, .png hoặc .charx.', 'err');
+    }
+  } catch (err) {
+    toast(`Lỗi đọc file: ${err.message}`, 'err');
+  }
+}
+
+function wireEvents() {
+  // Navigation tabs
+  $$('.nav-tab').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
+  $$('.subtab').forEach((btn) => btn.addEventListener('click', () => activateMetaSubtab(btn.dataset.subtab)));
+
+  // File upload + drag/drop
+  $('#file-input').addEventListener('change', (e) => {
+    handleFileUpload(e.target.files?.[0]);
+    e.target.value = '';
+  });
+
+  window.addEventListener('dragover', (e) => {
+    e.preventDefault();
+    $('#drop-overlay').classList.add('visible');
+  });
+  $('#drop-overlay').addEventListener('dragleave', (e) => {
+    if (e.target === $('#drop-overlay')) $('#drop-overlay').classList.remove('visible');
+  });
+  window.addEventListener('drop', (e) => {
+    e.preventDefault();
+    $('#drop-overlay').classList.remove('visible');
+    const file = e.dataTransfer?.files?.[0];
+    if (file) handleFileUpload(file);
+  });
+
+  // Topbar quick actions
+  $('#btn-quick-test-vars').addEventListener('click', async () => {
+    switchTab('variables');
+    const res = await runBatchEjsTest();
+    toast(`Test Biến hoàn tất: ${res.passed} PASS · ${res.failed} FAIL`, res.failed ? 'err' : 'ok');
+  });
+
+  $('#btn-theme-toggle').addEventListener('click', () => {
+    const html = document.documentElement;
+    html.dataset.theme = html.dataset.theme === 'dark' ? 'light' : 'dark';
+  });
+
+  // Export dropdown
+  const dd = $('.dropdown');
+  $('#btn-export-menu').addEventListener('click', (e) => {
+    e.stopPropagation();
+    dd.classList.toggle('open');
+  });
+  window.addEventListener('click', () => dd.classList.remove('open'));
+
+  $('#btn-export-card').addEventListener('click', () => {
+    const slug = (state.card.data.name || 'card').replace(/[^\p{L}\p{N}_-]+/gu, '_');
+    downloadTextFile(`${slug}_ccv3.json`, exportCardV3Json(state.card));
+    toast('Đã xuất Character Card CCv3 (.json)!', 'ok');
+  });
+  $('#btn-export-wb').addEventListener('click', () => {
+    const slug = (state.card.data.character_book?.name || 'worldbook').replace(/[^\p{L}\p{N}_-]+/gu, '_');
+    downloadTextFile(`${slug}_worldbook.json`, exportStandaloneWorldbookJson(state.card));
+    toast('Đã xuất Standalone Worldbook (.json)!', 'ok');
+  });
+  $('#btn-load-demo').addEventListener('click', () => {
+    loadCard(createDemoCard());
+    toast('Đã nạp lại Card Demo mẫu.', 'ok');
+  });
+
+  // Preview controls
+  $('#preview-source-select').addEventListener('change', (e) => {
+    state.selectedPreviewSource = e.target.value;
+    renderPreview();
+  });
+  $('#chk-dompurify').addEventListener('change', renderPreview);
+  $('#btn-rerender-preview').addEventListener('click', renderPreview);
+  $('#btn-edit-preview-source').addEventListener('click', () => {
+    $('#preview-raw-drawer').hidden = !$('#preview-raw-drawer').hidden;
+  });
+  $('#btn-apply-preview-raw').addEventListener('click', () => {
+    setPreviewSourceText($('#preview-raw-textarea').value);
+    renderPreview();
+    updateHeaderBadges();
+    toast('Đã cập nhật nội dung và render lại!', 'ok');
+  });
+  $('#btn-insert-sample-msg').addEventListener('click', () => {
+    state.selectedPreviewSource = 'custom';
+    $('#preview-source-select').value = 'custom';
+    $('#preview-raw-textarea').value = state.customPreviewMessage;
+    renderPreview();
+  });
+  $$('#viewport-switcher .seg-btn').forEach((btn) =>
+    btn.addEventListener('click', () => {
+      $$('#viewport-switcher .seg-btn').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      $('#preview-stage').dataset.vp = btn.dataset.vp;
+    })
+  );
+  $('#btn-reset-live-vars').addEventListener('click', () => {
+    const initRes = initializeVariablesFromCard(state.card);
+    state.liveStatData = deepClone(initRes.statData);
+    renderLiveVarsBox();
+    renderPreview();
+    toast('Đã reset biến về [initvar].', 'ok');
+  });
+  $('#btn-clear-bridge-log').addEventListener('click', () => {
+    state.bridgeLogs = [];
+    renderBridgeLog();
+  });
+
+  // Worldbook controls
+  $('#wb-search').addEventListener('input', (e) => {
+    state.wbSearch = e.target.value;
+    renderWorldbook();
+  });
+  $$('#wb-filters .filter-chip').forEach((chip) =>
+    chip.addEventListener('click', () => {
+      $$('#wb-filters .filter-chip').forEach((c) => c.classList.remove('active'));
+      chip.classList.add('active');
+      state.wbFilter = chip.dataset.filter;
+      renderWorldbook();
+    })
+  );
+  $('#btn-new-entry').addEventListener('click', () => {
+    const entries = state.card.data.character_book.entries;
+    const maxId = entries.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0);
+    const created = {
+      id: maxId + 1,
+      comment: `Entry mới #${maxId + 1}`,
+      keys: [],
+      secondary_keys: [],
+      content: '',
+      constant: false,
+      selective: true,
+      insertion_order: 100,
+      enabled: true,
+      position: 'before_char',
+      extensions: {
+        position: 0,
+        depth: 4,
+        role: 0,
+        selectiveLogic: 0,
+        prevent_recursion: true,
+        exclude_recursion: true,
+        ignore_budget: false,
+      },
+    };
+    entries.push(created);
+    state.selectedEntryId = created.id;
+    updateHeaderBadges();
+    renderWorldbook();
+    toast('Đã tạo entry mới.', 'ok');
+  });
+
+  // Variable Lab controls
+  $('#btn-reparse-initvar').addEventListener('click', () => {
+    const initRes = initializeVariablesFromCard(state.card);
+    state.liveStatData = deepClone(initRes.statData);
+    renderVariableLab();
+    renderLiveVarsBox();
+    toast('Đã parse lại [initvar] từ Worldbook!', 'ok');
+  });
+  $('#btn-apply-manual-vars').addEventListener('click', () => {
+    try {
+      state.liveStatData = JSON.parse($('#varlab-json-editor').value);
+      renderVariableLab();
+      renderLiveVarsBox();
+      toast('Đã cập nhật bộ biến sống!', 'ok');
+    } catch (e) {
+      toast(`JSON biến không hợp lệ: ${e.message}`, 'err');
+    }
+  });
+  $('#btn-fill-sample-patch').addEventListener('click', () => {
+    $('#patch-input').value = `<UpdateVariable>
+<JSONPatch>
+[
+  {"op": "delta", "path": "/Nhân_vật/HP", "value": -15},
+  {"op": "replace", "path": "/Thế_giới/Năm_AN", "value": 990},
+  {"op": "replace", "path": "/Nhân_vật/Giai_đoạn_sự_kiện", "value": 2},
+  {"op": "insert", "path": "/Nhân_vật/Túi_đồ/-", "value": "Chìa khóa đồng"}
+]
+</JSONPatch>
+</UpdateVariable>`;
+  });
+  $('#btn-run-patch').addEventListener('click', () => {
+    const res = applyUpdateVariableBlock($('#patch-input').value, state.liveStatData);
+    const outEl = $('#patch-result');
+    const parts = [];
+    if (res.ok) {
+      state.liveStatData = res.nextData;
+      renderVariableLab();
+      renderLiveVarsBox();
+      parts.push(`<div class="alert alert-ok">✅ Đã áp dụng ${res.appliedOps.length} phép JSON Patch thành công!</div>`);
+    }
+    res.errors.forEach((e) => parts.push(`<div class="alert alert-err">❌ ${escapeHtml(e)}</div>`));
+    res.warnings.forEach((w) => parts.push(`<div class="alert alert-warn">⚠️ ${escapeHtml(w)}</div>`));
+    if (res.diff.length) {
+      parts.push(
+        res.diff
+          .map((d) => {
+            if (d.type === 'added') return `<div class="diff-row diff-added">+ ${escapeHtml(d.path)} = ${escapeHtml(JSON.stringify(d.after))}</div>`;
+            if (d.type === 'removed') return `<div class="diff-row diff-removed">- ${escapeHtml(d.path)} (cũ: ${escapeHtml(JSON.stringify(d.before))})</div>`;
+            return `<div class="diff-row diff-changed">~ ${escapeHtml(d.path)}: ${escapeHtml(JSON.stringify(d.before))} → ${escapeHtml(JSON.stringify(d.after))}</div>`;
+          })
+          .join('')
+      );
+    }
+    outEl.innerHTML = parts.join('');
+  });
+  $('#btn-run-all-ejs').addEventListener('click', runBatchEjsTest);
+  $('#btn-run-full-var-test').addEventListener('click', async () => {
+    renderVariableLab();
+    const ejsRes = await runBatchEjsTest();
+    runKeywordSim();
+    toast(`Full Test Biến: ${ejsRes.passed} EJS PASS · ${ejsRes.failed} FAIL`, ejsRes.failed ? 'err' : 'ok');
+  });
+  $('#btn-run-kw-sim').addEventListener('click', runKeywordSim);
+  $('#btn-rerun-qa').addEventListener('click', () => {
+    renderQaDashboard();
+    updateHeaderBadges();
+    toast('Đã quét lại toàn bộ QA 0–7!', 'ok');
+  });
+
+  // Keyboard shortcuts
+  window.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+      e.preventDefault();
+      switchTab('worldbook');
+      $('#wb-search').focus();
+    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+      e.preventDefault();
+      const slug = (state.card.data.name || 'card').replace(/[^\p{L}\p{N}_-]+/gu, '_');
+      downloadTextFile(`${slug}_ccv3.json`, exportCardV3Json(state.card));
+      toast('Đã xuất nhanh Card CCv3 (.json)!', 'ok');
+    }
+  });
+}
+
+// Bootstrap
+wireEvents();
+loadCard(createDemoCard());
