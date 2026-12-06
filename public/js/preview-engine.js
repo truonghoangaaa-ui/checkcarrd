@@ -1,7 +1,8 @@
 /**
  * SillyTavern Display & Prompt Pipeline Preview Engine
+ * - Auto-discovers in-game MVU-Zod Status HUD / StarterUI regex widgets
  * - Dual-plane Regex execution (markdownOnly vs promptOnly) + ReDoS timing
- * - Fenced ```html extraction -> Interactive Iframe with TavernHelper/MVU Mock Bridge
+ * - Fenced ```html extraction -> Interactive Iframe with full TavernHelper/MVU/ST Mock Bridge
  * - DOMPurify raw <script> warning
  * - Văn Sắc (§) 16-code + tooltip + malformed #code#hex recovery renderer
  */
@@ -28,11 +29,57 @@ const VAN_SAC_COLORS = {
 };
 
 /**
+ * Discover all UI / HUD widgets defined inside Card regex_scripts (markdownOnly with ```html / <!doctype)
+ * and synthesize a matching sample trigger string so users can preview in-game MVU-Zod HUDs directly!
+ */
+export function discoverUiRegexWidgets(regexScripts = []) {
+  const widgets = [];
+
+  for (let idx = 0; idx < regexScripts.length; idx++) {
+    const rx = regexScripts[idx];
+    if (!rx || rx.disabled) continue;
+    const rep = String(rx.replaceString || '');
+    const isHtmlWidget = /```html|<!doctype\s+html|<html[\s>]/i.test(rep);
+    if (!isHtmlWidget) continue;
+
+    const findStr = String(rx.findRegex || '');
+    let sampleTrigger = '';
+
+    // Try extracting XML-like tag pair from findRegex: /<TagName>[\s\S]*?<\/TagName>/
+    const tagMatch = findStr.match(/<([A-Za-z0-9_:-]+)(?:[^>]*)>[\s\S]*?<\\?\/\1>/);
+    if (tagMatch) {
+      const tag = tagMatch[1];
+      sampleTrigger = `<${tag}>\n</${tag}>`;
+    } else {
+      // Try single tag /<TagName\s*\/?>/
+      const singleTag = findStr.match(/<([A-Za-z0-9_:-]+)[^>]*>/);
+      if (singleTag) {
+        sampleTrigger = `<${singleTag[1]}></${singleTag[1]}>`;
+      } else {
+        // Fallback: use direct HTML extracted from replaceString if regex uses anchors or special tokens
+        sampleTrigger = '__DIRECT_REGEX_HTML__';
+      }
+    }
+
+    widgets.push({
+      key: `hud_${idx}`,
+      index: idx,
+      id: rx.id || `rx_${idx}`,
+      name: rx.scriptName || `UI Widget #${idx + 1}`,
+      sampleTrigger,
+      replaceString: rep,
+    });
+  }
+
+  return widgets;
+}
+
+/**
  * Run SillyTavern Regex Scripts for a chosen plane ('display' | 'prompt')
  */
 export function runRegexPipeline(rawText, regexScripts = [], options = {}) {
-  const plane = options.plane || 'display'; // 'display' | 'prompt'
-  const placement = options.placement ?? 2; // 2 = AI Output
+  const plane = options.plane || 'display';
+  const placement = options.placement ?? 2;
   const depth = options.depth ?? 0;
 
   let text = String(rawText ?? '');
@@ -42,23 +89,19 @@ export function runRegexPipeline(rawText, regexScripts = [], options = {}) {
   for (const script of regexScripts) {
     if (!script || script.disabled) continue;
 
-    // Plane filtering
     if (plane === 'display' && script.promptOnly && !script.markdownOnly) continue;
     if (plane === 'prompt' && script.markdownOnly && !script.promptOnly) continue;
 
-    // Placement filtering
     if (Array.isArray(script.placement) && script.placement.length > 0 && !script.placement.includes(placement)) {
       continue;
     }
 
-    // Depth filtering
     if (typeof script.minDepth === 'number' && depth < script.minDepth) continue;
     if (typeof script.maxDepth === 'number' && depth > script.maxDepth) continue;
 
     const findStr = script.findRegex || '';
     if (!findStr) continue;
 
-    // Warn on ASCII \b with Vietnamese characters
     if (/\\b/.test(findStr) && /[àáảãạăắằẳẵặâấầẩẫậđèéẻẽẹêếềểễệìíỉĩịòóỏõọôốồổỗộơớờởỡợùúủũụưứừửữựỳýỷỹỵ]/i.test(findStr)) {
       warnings.push(`Regex "${script.scriptName}": Dùng \\b trên từ tiếng Việt có dấu — nên dùng (?<![\\p{L}\\p{N}])...(?![\\p{L}\\p{N}]) với cờ /u.`);
     }
@@ -86,7 +129,6 @@ export function runRegexPipeline(rawText, regexScripts = [], options = {}) {
         warnings.push(`Regex "${script.scriptName}" chạy mất ${elapsed}ms (> 50ms — nguy cơ ReDoS trên chat dài!).`);
       }
 
-      // Detect downstream collision corrupting an earlier ```html block
       if (changed && hadFencedHtmlBefore && plane === 'display') {
         const beforeBlocks = (before.match(/```html[\s\S]*?```/gi) || []).join('');
         const afterBlocks = (text.match(/```html[\s\S]*?```/gi) || []).join('');
@@ -136,13 +178,12 @@ export function extractRenderBlocks(transformedText) {
 }
 
 /**
- * Render Markdown + Văn Sắc (§) + <thought> + <details> safely (DOMPurify-like)
+ * Render Markdown + Văn Sắc (§) + <thought> + <details> safely
  */
 export function renderSafeProseHtml(rawProse, options = {}) {
   const simulateDomPurify = options.simulateDomPurify !== false;
   let text = String(rawProse || '');
 
-  // Preserve safe <details>/<summary> blocks from markdownOnly regexes
   const preservedDetails = [];
   text = text.replace(/<details[^>]*>([\s\S]*?)<\/details>/gi, (full) => {
     const idx = preservedDetails.length;
@@ -153,7 +194,6 @@ export function renderSafeProseHtml(rawProse, options = {}) {
     return `__ST_DETAILS_${idx}__`;
   });
 
-  // Extract <thought>...</thought>
   const thoughts = [];
   text = text.replace(/<thought>([\s\S]*?)<\/thought>/gi, (_, inner) => {
     const idx = thoughts.length;
@@ -161,30 +201,22 @@ export function renderSafeProseHtml(rawProse, options = {}) {
     return `__ST_THOUGHT_${idx}__`;
   });
 
-  // Unwrap <content>...</content>
   text = text.replace(/<\/?content>/gi, '');
 
-  // Strip raw <script> if simulating DOMPurify
   if (simulateDomPurify) {
     text = text.replace(/<script[\s\S]*?<\/script>/gi, '\n> ⚠️ *[DOMPurify đã chặn thẻ `<script>` nằm ngoài block ` ```html `]*\n');
   }
 
-  // Repair malformed #code#hex (v3.4 Văn Sắc recovery) -> §code#hex
   text = text.replace(/#([hbstilmgkpwfconr])#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})(?![0-9a-fA-F])/gi, '§$1#$2');
 
-  // Escape remaining HTML safely
   let html = escapeHtml(text);
-
-  // Văn Sắc escape §§
   html = html.replace(/§§/g, '&#167;');
 
-  // Văn Sắc tooltip: §n text|tooltip §n
   html = html.replace(/§n(?:#([0-9a-fA-F]{3,6}))?\s*([^§|]+?)\|([^§]+?)\s*§n/g, (_, hex, label, tip) => {
     const colorStyle = hex ? ` style="color:#${hex}"` : '';
     return `<span class="vs-tooltip" data-tip="${tip.trim()}"${colorStyle}>${label.trim()}</span>`;
   });
 
-  // Văn Sắc 16 codes: §code#hex ... §code
   html = html.replace(/§([hbstilmgkpwfconr])(?:#([0-9a-fA-F]{3,6}))?([^§\n]+?)§\1/gi, (_, code, hex, inner) => {
     const c = code.toLowerCase();
     const color = hex ? `#${hex}` : (VAN_SAC_COLORS[c] || '#d4a853');
@@ -192,7 +224,6 @@ export function renderSafeProseHtml(rawProse, options = {}) {
     return `<span class="${cls}" style="color:${color}">${inner}</span>`;
   });
 
-  // Basic Markdown formatting
   html = html
     .replace(/^### (.+)$/gm, '<h3>$1</h3>')
     .replace(/^## (.+)$/gm, '<h2>$1</h2>')
@@ -202,7 +233,6 @@ export function renderSafeProseHtml(rawProse, options = {}) {
     .replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
     .replace(/`([^`\n]+)`/g, '<code>$1</code>');
 
-  // Paragraphs
   html = html
     .split(/\n{2,}/)
     .map((p) => {
@@ -213,13 +243,11 @@ export function renderSafeProseHtml(rawProse, options = {}) {
     })
     .join('\n');
 
-  // Restore <thought> blocks
   thoughts.forEach((inner, idx) => {
     const renderedThought = `<div class="st-thought-box"><div class="st-thought-label">Suy nghĩ nội tâm</div><div class="st-thought-body">${escapeHtml(inner).replace(/\n/g, '<br>')}</div></div>`;
     html = html.replace(`__ST_THOUGHT_${idx}__`, renderedThought);
   });
 
-  // Restore <details> blocks
   preservedDetails.forEach((inner, idx) => {
     html = html.replace(`__ST_DETAILS_${idx}__`, inner);
   });
@@ -228,7 +256,8 @@ export function renderSafeProseHtml(rawProse, options = {}) {
 }
 
 /**
- * Build interactive iframe srcdoc with mocked TavernHelper + MVU + Lodash bridge
+ * Build interactive iframe srcdoc with comprehensive TavernHelper + MVU + SillyTavern Mock Bridge
+ * Supports both StarterUI and in-game MVU-Zod Status HUD widgets!
  */
 export function buildInteractiveIframeSrcdoc(htmlPayload, statData, bridgeId) {
   const safeJson = JSON.stringify({ stat_data: statData || {} }).replace(/<\//g, '<\\/');
@@ -286,7 +315,6 @@ export function buildInteractiveIframeSrcdoc(htmlPayload, statData, bridgeId) {
     return target;
   }
 
-  // Mini Lodash
   if (!window._) {
     window._ = {
       get: getByPath,
@@ -306,7 +334,6 @@ export function buildInteractiveIframeSrcdoc(htmlPayload, statData, bridgeId) {
   };
 
   window.getAllVariables = function() {
-    post('log', { level: 'warn', msg: 'Widget gọi getAllVariables() (legacy) — khuyến nghị dùng getVariables({ type }) hoặc Mvu.getMvuData().' });
     return clone(state.chatVars);
   };
 
@@ -329,6 +356,12 @@ export function buildInteractiveIframeSrcdoc(htmlPayload, statData, bridgeId) {
     return clone(target);
   };
 
+  window.getCurrentMessageId = function() { return 0; };
+  window.getLastMessageId = function() { return 0; };
+  window.getChatMessages = function() {
+    return [{ message_id: 0, message: '', data: clone(state.messageVars), variables: [clone(state.messageVars)] }];
+  };
+
   // Mvu Mock API
   window.Mvu = {
     events: {
@@ -338,19 +371,23 @@ export function buildInteractiveIframeSrcdoc(htmlPayload, statData, bridgeId) {
     getMvuData: function() { return clone(state.chatVars); },
     replaceMvuData: function(data) {
       const next = clone(data || {});
-      if (next.stat_data) {
-        state.chatVars = next;
-      } else {
-        state.chatVars = { stat_data: next };
-      }
+      state.chatVars = next.stat_data ? next : { stat_data: next };
       state.messageVars = clone(state.chatVars);
       post('vars_updated', { scope: 'mvu', api: 'Mvu.replaceMvuData', stat_data: state.chatVars.stat_data });
       return clone(state.chatVars);
     }
   };
 
+  window.SillyTavern = {
+    getContext: function() {
+      return {
+        chat: [{ mes: '', variables: [clone(state.messageVars)], swipe_id: 0 }],
+        chatMetadata: { variables: clone(state.chatVars) }
+      };
+    }
+  };
+
   window.waitGlobalInitialized = async function(name) {
-    post('log', { level: 'info', msg: 'waitGlobalInitialized("' + name + '") -> OK' });
     return window[name];
   };
 
@@ -384,6 +421,9 @@ export function buildInteractiveIframeSrcdoc(htmlPayload, statData, bridgeId) {
     replaceVariables: window.replaceVariables,
     insertOrAssignVariables: window.insertOrAssignVariables,
     getAllVariables: window.getAllVariables,
+    getCurrentMessageId: window.getCurrentMessageId,
+    getLastMessageId: window.getLastMessageId,
+    getChatMessages: window.getChatMessages,
     triggerSlash: window.triggerSlash,
     createChatMessages: window.createChatMessages,
     setChatMessages: window.setChatMessages,
@@ -391,14 +431,13 @@ export function buildInteractiveIframeSrcdoc(htmlPayload, statData, bridgeId) {
     eventEmit: window.eventEmit
   };
 
-  // Auto-resize height observer
   function notifyHeight() {
     const h = Math.max(
       document.documentElement ? document.documentElement.scrollHeight : 0,
       document.body ? document.body.scrollHeight : 0,
-      120
+      160
     );
-    post('resize', { height: Math.min(h + 16, 1800) });
+    post('resize', { height: Math.min(h + 24, 2400) });
   }
 
   window.addEventListener('load', () => {
@@ -407,6 +446,7 @@ export function buildInteractiveIframeSrcdoc(htmlPayload, statData, bridgeId) {
       new ResizeObserver(notifyHeight).observe(document.body);
     }
     setTimeout(notifyHeight, 250);
+    setTimeout(notifyHeight, 750);
   });
 
   window.addEventListener('error', (e) => {

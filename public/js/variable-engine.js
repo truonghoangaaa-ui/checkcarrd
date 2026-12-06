@@ -70,7 +70,6 @@ export function initializeVariablesFromCard(cardState) {
     });
   }
 
-  // If root has single `stat_data` wrapper, unwrap to statData
   let statData = parsed.data || {};
   if (statData && typeof statData === 'object' && 'stat_data' in statData && Object.keys(statData).length === 1) {
     statData = statData.stat_data || {};
@@ -87,14 +86,16 @@ export function initializeVariablesFromCard(cardState) {
 }
 
 /**
- * Extract Zod schema keys, enums, and banned patterns from tavern_helper scripts
+ * Extract Zod schema keys, z.record dynamic containers, sub-schema refs, enums, and banned patterns
  */
 export function inspectZodSchemas(cardState) {
   const scripts = cardState?.data?.extensions?.tavern_helper?.scripts || [];
-  const schemaScripts = scripts.filter((s) => /registerMvuSchema|z\.object/i.test(s.content || ''));
+  const schemaScripts = scripts.filter((s) => /registerMvuSchema|z\.object|z\.record/i.test(s.content || ''));
   const keys = new Set();
+  const recordKeys = new Set();
   const enums = new Map();
   const issues = [];
+  let hasRecordAnywhere = false;
 
   for (const script of schemaScripts) {
     const code = script.content || '';
@@ -129,12 +130,30 @@ export function inspectZodSchemas(cardState) {
       });
     }
 
-    // Extract keys declared inside z.object({ ... })
-    const keyRe = /(?:['"`]([^'"`\n]+)['"`]|([\p{L}_$][\p{L}\p{N}_$]*))\s*:\s*z\./gu;
+    if (/z\.record\s*\(/.test(code)) {
+      hasRecordAnywhere = true;
+    }
+
+    // Collect defined schema variable names (e.g. const NpcSchema = z.object(...))
+    const schemaVarNames = new Set();
+    const defRe = /\b(?:const|let|var)\s+([\p{L}_$][\p{L}\p{N}_$]*)\s*=\s*(?:z\.|[\p{L}_$][\p{L}\p{N}_$]*\.)/gu;
     let m;
+    while ((m = defRe.exec(code)) !== null) {
+      schemaVarNames.add(m[1]);
+    }
+
+    // Extract keys declared with z.* OR referencing a schema variable / helper function
+    const keyRe = /(?:['"`]([^'"`\n]+)['"`]|([\p{L}_$][\p{L}\p{N}_$]*))\s*:\s*(z\.[\w.]+|[\p{L}_$][\p{L}\p{N}_$]*)/gu;
     while ((m = keyRe.exec(code)) !== null) {
       const k = m[1] || m[2];
-      if (k) keys.add(k);
+      const rhs = m[3] || '';
+      if (!k) continue;
+      if (rhs.startsWith('z.') || schemaVarNames.has(rhs) || /schema/i.test(rhs)) {
+        keys.add(k);
+        if (rhs.startsWith('z.record')) {
+          recordKeys.add(k);
+        }
+      }
     }
 
     // Extract z.enum([...]) definitions
@@ -148,6 +167,8 @@ export function inspectZodSchemas(cardState) {
 
   return {
     hasSchema: schemaScripts.length > 0,
+    hasRecordAnywhere,
+    recordKeys,
     scriptCount: schemaScripts.length,
     keys,
     enums,
@@ -195,7 +216,7 @@ export function extractMvuRulePaths(cardState) {
  */
 export function extractEjsVariableRefs(cardState) {
   const entries = cardState?.data?.character_book?.entries || [];
-  const refs = new Map(); // dotPath -> Set of entry comments
+  const refs = new Map();
   const varCallRe = /\b(?:getvar|setvar|incvar|decvar|insvar|delvar)\s*\(\s*['"`]([^'"`]+)['"`]/g;
 
   for (const e of entries) {
@@ -204,7 +225,7 @@ export function extractEjsVariableRefs(cardState) {
     while ((m = varCallRe.exec(body)) !== null) {
       let p = m[1].trim();
       if (p.startsWith('stat_data.')) p = p.slice('stat_data.'.length);
-      if (p === 'stat_data') continue;
+      if (p === 'stat_data' || p.includes('${')) continue;
       if (!refs.has(p)) refs.set(p, new Set());
       refs.get(p).add(e.comment || `#${e.id}`);
     }
@@ -213,8 +234,28 @@ export function extractEjsVariableRefs(cardState) {
 }
 
 /**
+ * Check if any segment in dotPath is an internal/meta prefix ($meta, _internal, etc.)
+ */
+function isMetaOrInternalPath(dotPath) {
+  return dotPath.split('.').some((seg) => seg.startsWith('$') || seg.startsWith('_'));
+}
+
+/**
+ * Check if a path sits inside a z.record(...) dynamic map
+ */
+function isInsideDynamicRecord(dotPath, recordKeys) {
+  if (!recordKeys || recordKeys.size === 0) return false;
+  const segs = dotPath.split('.');
+  for (let i = 0; i < segs.length - 1; i++) {
+    if (recordKeys.has(segs[i])) return true;
+  }
+  return false;
+}
+
+/**
  * Build 4-Way Variable Reconciliation Matrix:
  * [initvar] <-> [SCHEMA] <-> [mvu_update] <-> [EJS getvar]
+ * Avoids false positives on $meta/_internal subtrees and z.record() dynamic dictionaries.
  */
 export function buildFourWayReconciliation(cardState, liveStatData) {
   const flatLive = flattenPaths(liveStatData || {});
@@ -230,11 +271,16 @@ export function buildFourWayReconciliation(cardState, liveStatData) {
 
   const rows = [];
   for (const dotPath of [...allPaths].sort()) {
-    const leafKey = dotPath.split('.').pop();
+    const segs = dotPath.split('.');
+    const leafKey = segs[segs.length - 1];
     const inInitvar = flatLive.has(dotPath);
     const value = inInitvar ? flatLive.get(dotPath) : undefined;
     const isContainer = value !== null && typeof value === 'object' && !Array.isArray(value);
-    const inSchema = schemaInfo.hasSchema ? schemaInfo.keys.has(leafKey) : null;
+    const isMeta = isMetaOrInternalPath(dotPath);
+    const inDynamicRecord = isInsideDynamicRecord(dotPath, schemaInfo.recordKeys);
+    const inSchema = schemaInfo.hasSchema
+      ? (schemaInfo.keys.has(leafKey) || inDynamicRecord || isMeta)
+      : null;
     const inMvuRules = mvuRules.paths.has(dotPath);
     const ejsEntries = ejsRefs.has(dotPath) ? [...ejsRefs.get(dotPath)] : [];
     const inEjs = ejsEntries.length > 0;
@@ -249,19 +295,27 @@ export function buildFourWayReconciliation(cardState, liveStatData) {
     }
 
     let status = 'OK';
-    let note = 'Đồng bộ';
+    let note = isMeta ? 'Meta/Nội bộ' : inDynamicRecord ? 'z.record() động' : 'Đồng bộ';
+
     if (!inInitvar && inEjs) {
       status = 'MISSING_INITVAR';
       note = `EJS gọi biến này (${ejsEntries.join(', ')}) nhưng không có trong [initvar]!`;
-    } else if (!inInitvar && inMvuRules) {
+    } else if (!inInitvar && inMvuRules && !dotPath.includes('<') && !dotPath.includes('{')) {
       status = 'MISSING_INITVAR';
       note = 'Có trong [mvu_update] nhưng chưa khai báo ở [initvar]';
     } else if (enumMismatch) {
       status = 'ENUM_MISMATCH';
       note = enumMismatch;
-    } else if (schemaInfo.hasSchema && inInitvar && !inSchema && !leafKey.startsWith('_') && !leafKey.startsWith('$')) {
+    } else if (
+      schemaInfo.hasSchema &&
+      inInitvar &&
+      !inSchema &&
+      !isMeta &&
+      !schemaInfo.hasRecordAnywhere &&
+      segs.length <= 2
+    ) {
       status = 'MISSING_SCHEMA';
-      note = 'Có trong [initvar] nhưng chưa thấy trong registerMvuSchema';
+      note = 'Có trong [initvar] nhưng chưa thấy khai báo tĩnh trong registerMvuSchema';
     }
 
     rows.push({
@@ -269,6 +323,7 @@ export function buildFourWayReconciliation(cardState, liveStatData) {
       leafKey,
       value,
       isContainer,
+      isMeta,
       inInitvar,
       inSchema,
       inMvuRules,
@@ -279,21 +334,22 @@ export function buildFourWayReconciliation(cardState, liveStatData) {
     });
   }
 
+  const realIssues = rows.filter((r) => r.status !== 'OK');
+
   return {
     rows,
     schemaInfo,
     mvuRules,
     summary: {
       total: rows.length,
-      ok: rows.filter((r) => r.status === 'OK').length,
-      warnings: rows.filter((r) => r.status !== 'OK').length,
+      ok: rows.length - realIssues.length,
+      warnings: realIssues.length,
     },
   };
 }
 
 /**
  * Apply <UpdateVariable><JSONPatch>[...]</JSONPatch></UpdateVariable> (5 MVU ops)
- * Returns before/after diff + detailed diagnostics
  */
 export function applyUpdateVariableBlock(rawText, currentStatData) {
   const errors = [];
@@ -307,7 +363,6 @@ export function applyUpdateVariableBlock(rawText, currentStatData) {
     return { ok: false, nextData: before, diff: [], appliedOps, errors: ['Chưa nhập nội dung JSON Patch / <UpdateVariable>.'], warnings };
   }
 
-  // Check unclosed tag (streaming truncation guard!)
   if (/<UpdateVariable>/i.test(input) && !/<\/UpdateVariable>/i.test(input)) {
     errors.push('Phát hiện thẻ <UpdateVariable> chưa đóng (</UpdateVariable> bị thiếu — giống lỗi đứt stream). Đã cách ly, không áp dụng patch!');
     return { ok: false, nextData: before, diff: [], appliedOps, errors, warnings };
@@ -381,9 +436,8 @@ export function applyUpdateVariableBlock(rawText, currentStatData) {
       const parentPath = '/' + keys.slice(0, -1).join('/');
       const parentObj = keys.length === 1 ? next : getByPath(next, parentPath);
       if (Array.isArray(parentObj)) {
-        if (last === '-') {
-          parentObj.push(deepClone(item.value));
-        } else {
+        if (last === '-') parentObj.push(deepClone(item.value));
+        else {
           const idx = Number(last);
           if (!Number.isNaN(idx)) parentObj.splice(idx, 0, deepClone(item.value));
           else parentObj.push(deepClone(item.value));
@@ -418,7 +472,6 @@ export function applyUpdateVariableBlock(rawText, currentStatData) {
     }
   }
 
-  // Compute human-readable diff
   const flatBefore = flattenPaths(before);
   const flatAfter = flattenPaths(next);
   const allDiffKeys = new Set([...flatBefore.keys(), ...flatAfter.keys()]);
@@ -428,7 +481,7 @@ export function applyUpdateVariableBlock(rawText, currentStatData) {
     const b = flatAfter.get(k);
     const isObjA = a !== null && typeof a === 'object' && !Array.isArray(a);
     const isObjB = b !== null && typeof b === 'object' && !Array.isArray(b);
-    if (isObjA && isObjB) continue; // compare leaves
+    if (isObjA && isObjB) continue;
     if (!flatBefore.has(k) && flatAfter.has(k)) {
       diff.push({ type: 'added', path: k, before: undefined, after: b });
     } else if (flatBefore.has(k) && !flatAfter.has(k)) {
@@ -457,7 +510,6 @@ export async function evaluateEjsTemplate(rawTemplate, ctx) {
   const warnings = [];
   const _ = createMiniLodash();
 
-  // Strip ST-Prompt-Template @@decorator lines at top before EJS compilation
   const decoratorLines = [];
   const bodyLines = [];
   let inHeader = true;
@@ -470,7 +522,6 @@ export async function evaluateEjsTemplate(rawTemplate, ctx) {
     }
   }
 
-  // Handle <#escape-ejs>...</#escape-ejs>
   const escapedBlocks = [];
   let src = bodyLines.join('\n').replace(/<#escape-ejs>([\s\S]*?)<\/#escape-ejs>/gi, (_, inner) => {
     const token = `__ST_ESC_${escapedBlocks.length}__`;
@@ -478,7 +529,6 @@ export async function evaluateEjsTemplate(rawTemplate, ctx) {
     return token;
   });
 
-  // Compile EJS tags to async JS function body
   const codeParts = ['let __out = "";\n'];
   const tagRe = /<%([_=#-]?)([\s\S]*?)([_-]?)%>/g;
   let lastIndex = 0;
@@ -509,7 +559,6 @@ export async function evaluateEjsTemplate(rawTemplate, ctx) {
 
     lastIndex = tagRe.lastIndex;
     if (closeFlag === '_' || closeFlag === '-') {
-      // slurp trailing single newline or spaces
       const rest = src.slice(lastIndex);
       const slurp = rest.match(/^[ \t]*\r?\n/);
       if (slurp) lastIndex += slurp[0].length;
@@ -522,7 +571,7 @@ export async function evaluateEjsTemplate(rawTemplate, ctx) {
   }
   codeParts.push('return __out;');
 
-  const varsRoot = ctx.variables; // { stat_data: ... }
+  const varsRoot = ctx.variables;
   const definedGlobals = ctx.definedGlobals || {};
 
   const getvar = (path, fallback = undefined) => {
@@ -620,7 +669,6 @@ export async function evaluateEjsTemplate(rawTemplate, ctx) {
     const fn = new AsyncFunction(...argNames, codeParts.join(''));
     let output = await fn(...argVals);
 
-    // Restore escaped blocks
     escapedBlocks.forEach((inner, idx) => {
       output = output.replace(`__ST_ESC_${idx}__`, inner);
     });
@@ -651,9 +699,6 @@ export async function evaluateEjsTemplate(rawTemplate, ctx) {
   }
 }
 
-/**
- * Check ST-Prompt-Template decorator lifecycle rules on an entry
- */
 export function inspectEjsDecorators(content) {
   const issues = [];
   const text = String(content || '');
@@ -675,7 +720,6 @@ export function inspectEjsDecorators(content) {
       message: 'Entry dùng decorator vòng đời nhưng thiếu @@always_enabled — sẽ bị ST-Prompt-Template bỏ qua âm thầm!',
     });
   } else if (hasLifecycle && hasAlwaysEnabled) {
-    // Check adjacency (no blank line between @@always_enabled and next @@decorator)
     if (/@@always_enabled[^\n]*\n\s*\n\s*@@/i.test(text) || /@@(?:preprocessing|generate_before|generate_after|initial_variables|render_before|render_after)[^\n]*\n\s*\n\s*@@always_enabled/i.test(text)) {
       issues.push({
         severity: 'CRITICAL',
@@ -684,7 +728,6 @@ export function inspectEjsDecorators(content) {
     }
   }
 
-  // Missing await before getwi
   if (/(?<!await\s)getwi\s*\(/.test(text)) {
     issues.push({
       severity: 'MAJOR',
@@ -695,15 +738,11 @@ export function inspectEjsDecorators(content) {
   return issues;
 }
 
-/**
- * Evaluate ALL EJS entries across the card in lifecycle order
- */
 export async function evaluateAllEjsEntries(cardState, liveStatData) {
   const entries = cardState?.data?.character_book?.entries || [];
   const charLoreBook = cardState?.data?.character_book?.name || cardState?.data?.extensions?.world || '';
   const ejsEntries = entries.filter((e) => /<%|@@(?:preprocessing|generate_before|always_enabled|initial_variables)/i.test(e.content || ''));
 
-  // Sort by lifecycle phase: initial_variables -> preprocessing -> normal -> generate_before
   const phaseRank = (e) => {
     const c = e.content || '';
     if (/@@initial_variables/i.test(c)) return 0;
@@ -745,9 +784,6 @@ export async function evaluateAllEjsEntries(cardState, liveStatData) {
   };
 }
 
-/**
- * Simulate Native ST checkWorldInfo keyword matching on a sample chat text
- */
 export function simulateKeywordTriggers(cardState, sampleText) {
   const entries = cardState?.data?.character_book?.entries || [];
   const text = String(sampleText || '');
@@ -770,7 +806,6 @@ export function simulateKeywordTriggers(cardState, sampleText) {
   const triggered = [];
   const triggeredIds = new Set();
 
-  // Pass 1: constant + direct keyword match
   for (const e of entries) {
     if (!e.enabled) continue;
     if (e.constant) {
@@ -786,10 +821,10 @@ export function simulateKeywordTriggers(cardState, sampleText) {
     if (e.selective && sec.length > 0) {
       const logic = e.extensions?.selectiveLogic ?? 0;
       const hits = sec.filter((k) => matchesKey(k, text, lower));
-      if (logic === 0) secOk = hits.length > 0; // AND ANY
-      else if (logic === 1) secOk = hits.length < sec.length; // NOT ALL
-      else if (logic === 2) secOk = hits.length === 0; // NOT ANY
-      else if (logic === 3) secOk = hits.length === sec.length; // AND ALL
+      if (logic === 0) secOk = hits.length > 0;
+      else if (logic === 1) secOk = hits.length < sec.length;
+      else if (logic === 2) secOk = hits.length === 0;
+      else if (logic === 3) secOk = hits.length === sec.length;
     }
 
     if (secOk) {
@@ -798,7 +833,6 @@ export function simulateKeywordTriggers(cardState, sampleText) {
     }
   }
 
-  // Pass 2: 1-hop recursion check (respecting prevent_recursion & exclude_recursion)
   if (cardState?.data?.character_book?.recursive_scanning) {
     const recCorpus = triggered
       .filter((t) => !t.entry.extensions?.prevent_recursion)

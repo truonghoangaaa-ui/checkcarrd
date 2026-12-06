@@ -28,6 +28,7 @@ import {
   simulateKeywordTriggers,
 } from './variable-engine.js';
 import {
+  discoverUiRegexWidgets,
   runRegexPipeline,
   extractRenderBlocks,
   renderSafeProseHtml,
@@ -39,15 +40,18 @@ import { createDemoCard } from './demo-card.js';
 const state = {
   card: null,
   liveStatData: {},
-  liveVarsViewMode: 'pretty', // 'pretty' | 'json'
+  liveVarsViewMode: 'pretty',
   customPreviewMessage: `<thought>\nKiểm tra trạng thái thương cảng sau cơn mưa lớn.\n</thought>\n\n<content>\nTiếng bước chân vang lên trên bến gỗ §h#d4a853Thương Cảng Ánh Trăng§h. Thuyền trưởng §nCassian|Chỉ huy tàu tuần tra Hắc Ưng§n ngẩng đầu nhìn bóng người vừa bước ra khỏi quán rượu.\n</content>\n\n<UpdateVariable>\n<JSONPatch>\n[\n  {"op": "delta", "path": "/Nhân_vật/HP", "value": -10},\n  {"op": "replace", "path": "/Thế_giới/Năm_AN", "value": 990},\n  {"op": "insert", "path": "/Nhân_vật/Túi_đồ/-", "value": "Giấy thông hành dấu sáp đỏ"}\n]\n</JSONPatch>\n</UpdateVariable>`,
   selectedPreviewSource: 'first_mes',
+  discoveredWidgets: [],
   selectedEntryId: null,
-  entryViewMode: 'read', // 'read' | 'edit' | 'ejs'
+  entryViewMode: 'read',
   entrySettingsOpen: false,
   wbSidebarCollapsed: false,
   wbFilter: 'all',
   wbSearch: '',
+  reconFilter: 'issues',
+  reconSearch: '',
   bridgeLogs: [],
   activeBridgeIds: new Map(),
   lastQa: null,
@@ -81,6 +85,7 @@ function loadCard(rawJson, sourceMeta = {}) {
   state.card = normalizeCardData(rawJson, sourceMeta);
   const initRes = initializeVariablesFromCard(state.card);
   state.liveStatData = deepClone(initRes.statData);
+  state.discoveredWidgets = discoverUiRegexWidgets(state.card.data.extensions?.regex_scripts || []);
   state.selectedPreviewSource = 'first_mes';
   const entries = state.card.data.character_book?.entries || [];
   state.selectedEntryId = entries.length ? entries[0].id : null;
@@ -121,13 +126,17 @@ function formatReadableValue(val) {
   if (Array.isArray(val)) {
     if (!val.length) return '<span class="hint-text">(trống)</span>';
     return `<div class="var-val-list">${val
+      .slice(0, 12)
       .map((item) => `<span class="var-chip">${escapeHtml(typeof item === 'object' ? JSON.stringify(item) : String(item))}</span>`)
-      .join('')}</div>`;
+      .join('')}${val.length > 12 ? `<span class="var-chip">+${val.length - 12} mục</span>` : ''}</div>`;
   }
   if (typeof val === 'object') {
-    return Object.entries(val)
-      .map(([k, v]) => `<div><span class="var-key">${escapeHtml(k.replace(/_/g, ' '))}:</span> ${escapeHtml(String(v))}</div>`)
-      .join('');
+    const entries = Object.entries(val);
+    if (!entries.length) return '<span class="hint-text">(trống)</span>';
+    return entries
+      .slice(0, 8)
+      .map(([k, v]) => `<div><span class="var-key">${escapeHtml(k.replace(/_/g, ' '))}:</span> ${escapeHtml(typeof v === 'object' ? JSON.stringify(v) : String(v))}</div>`)
+      .join('') + (entries.length > 8 ? `<div class="hint-text">… +${entries.length - 8} mục</div>` : '');
   }
   return escapeHtml(String(val));
 }
@@ -191,14 +200,21 @@ function renderStructuredVarCards(obj) {
 function populatePreviewSources() {
   const sel = $('#preview-source-select');
   const d = state.card.data;
+  state.discoveredWidgets = discoverUiRegexWidgets(d.extensions?.regex_scripts || []);
+
   const opts = [
-    { value: 'first_mes', label: 'first_mes (Mở đầu / StarterUI)' },
+    { value: 'first_mes', label: '🏠 first_mes (Mở đầu / StarterUI)' },
+    ...state.discoveredWidgets.map((w) => ({
+      value: w.key,
+      label: `🎮 Bảng HUD / UI: ${w.name}`,
+    })),
     ...(d.alternate_greetings || []).map((_, idx) => ({
       value: `alt_${idx}`,
       label: `alternate_greetings[${idx}]`,
     })),
-    { value: 'custom', label: 'Tin nhắn Test (Văn Sắc / Patch)' },
+    { value: 'custom', label: '✏️ Tin nhắn Test (Văn Sắc / Patch)' },
   ];
+
   sel.innerHTML = opts.map((o) => `<option value="${o.value}">${escapeHtml(o.label)}</option>`).join('');
   if (opts.some((o) => o.value === state.selectedPreviewSource)) {
     sel.value = state.selectedPreviewSource;
@@ -206,11 +222,39 @@ function populatePreviewSources() {
     state.selectedPreviewSource = 'first_mes';
     sel.value = 'first_mes';
   }
+
+  // Render quick 1-click switcher bar for StarterUI vs In-Game MVU-Zod HUDs
+  const hudBar = $('#preview-hud-bar');
+  if (state.discoveredWidgets.length > 0) {
+    hudBar.hidden = false;
+    hudBar.innerHTML = `
+      <span class="inline-label">Chuyển nhanh UI:</span>
+      <button class="filter-chip ${state.selectedPreviewSource === 'first_mes' ? 'active' : ''}" data-src="first_mes">🏠 Mở đầu (first_mes)</button>
+      ${state.discoveredWidgets
+        .map(
+          (w) => `<button class="filter-chip ${state.selectedPreviewSource === w.key ? 'active' : ''}" data-src="${w.key}">🎮 ${escapeHtml(w.name)}</button>`
+        )
+        .join('')}
+    `;
+    hudBar.querySelectorAll('.filter-chip').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.selectedPreviewSource = btn.dataset.src;
+        renderPreview();
+      });
+    });
+  } else {
+    hudBar.hidden = true;
+  }
 }
 
 function getPreviewSourceText() {
   const d = state.card.data;
   if (state.selectedPreviewSource === 'first_mes') return d.first_mes || '';
+  if (state.selectedPreviewSource.startsWith('hud_')) {
+    const widget = state.discoveredWidgets.find((w) => w.key === state.selectedPreviewSource);
+    if (!widget) return '';
+    return widget.sampleTrigger === '__DIRECT_REGEX_HTML__' ? widget.replaceString : widget.sampleTrigger;
+  }
   if (state.selectedPreviewSource.startsWith('alt_')) {
     const idx = Number(state.selectedPreviewSource.slice(4));
     return (d.alternate_greetings || [])[idx] || '';
@@ -249,8 +293,21 @@ function renderPreview() {
 
   const regexScripts = d.extensions?.regex_scripts || [];
   const simDomPurify = $('#chk-dompurify').checked;
-  const rxRes = runRegexPipeline(rawText, regexScripts, { plane: 'display', placement: 2, depth: 0 });
-  const { blocks, rawScriptWarnings } = extractRenderBlocks(rxRes.text);
+  let rxRes = runRegexPipeline(rawText, regexScripts, { plane: 'display', placement: 2, depth: 0 });
+  let { blocks, rawScriptWarnings } = extractRenderBlocks(rxRes.text);
+
+  // Fallback for complex HUD regexes whose findRegex has lookaheads/anchors: render replaceString HTML directly
+  if (state.selectedPreviewSource.startsWith('hud_') && !blocks.some((b) => b.type === 'html_iframe')) {
+    const widget = state.discoveredWidgets.find((w) => w.key === state.selectedPreviewSource);
+    if (widget) {
+      const directExtracted = extractRenderBlocks(widget.replaceString);
+      if (directExtracted.blocks.some((b) => b.type === 'html_iframe')) {
+        blocks = directExtracted.blocks;
+      } else if (/<html|<!doctype|<div|<style/i.test(widget.replaceString)) {
+        blocks = [{ type: 'html_iframe', content: widget.replaceString }];
+      }
+    }
+  }
 
   const allWarnings = [...rxRes.warnings, ...rawScriptWarnings];
   $('#preview-warnings').innerHTML = allWarnings
@@ -366,7 +423,6 @@ function renderCleanEntryHtml(entry) {
     return '<div class="empty-muted">Entry này chưa có nội dung. Chuyển sang tab <strong>✏️ Sửa nội dung</strong> để viết.</div>';
   }
 
-  // Case 1: [initvar] YAML -> render clean human-readable cards (no raw JSON!)
   const cLower = (entry.comment || '').toLowerCase();
   if (cLower.includes('[initvar]') || cLower === 'initvar' || /^\s*<initvar>/i.test(raw)) {
     const parsed = parseInitvarYaml(raw);
@@ -378,45 +434,35 @@ function renderCleanEntryHtml(entry) {
     }
   }
 
-  // Case 2: Extract EJS logic blocks & decorators so reading prose isn't polluted by code/JSON
   const logicBlocks = [];
   let text = raw.replace(/\r\n/g, '\n');
 
-  // Pull leading @@decorators
   const decorators = [];
   text = text.replace(/^(?:@@[a-z_]+[^\n]*\n?)+/i, (m) => {
     decorators.push(m.trim());
     return '';
   });
 
-  // Pull <% ... %> code blocks into neat collapsible folds
   text = text.replace(/<%[_=#-]?[\s\S]*?[_-]?%>/g, (m) => {
     const idx = logicBlocks.length;
     logicBlocks.push({ label: 'Khối logic EJS', code: m.trim() });
     return `\n__READER_FOLD_${idx}__\n`;
   });
 
-  // Pull <UpdateVariable> / <JSONPatch> blocks into neat folds so raw JSON never clutters prose
   text = text.replace(/<UpdateVariable>[\s\S]*?<\/UpdateVariable>/gi, (m) => {
     const idx = logicBlocks.length;
     logicBlocks.push({ label: 'Ví dụ mẫu <UpdateVariable> (ẩn bớt JSON)', code: m.trim() });
     return `\n__READER_FOLD_${idx}__\n`;
   });
 
-  // Pull fenced ```json ... ``` blocks into folds
   text = text.replace(/```json\s*\n([\s\S]*?)```/gi, (_, inner) => {
     const idx = logicBlocks.length;
     logicBlocks.push({ label: 'Khối dữ liệu JSON (bấm để mở)', code: inner.trim() });
     return `\n__READER_FOLD_${idx}__\n`;
   });
 
-  // Format readable prose cleanly
   let html = escapeHtml(text.trim());
-
-  // [STAGE N] visual chapter banners
   html = html.replace(/^\[STAGE\s+(\d+)\][^\n]*/gim, (m) => `<div class="reader-stage-banner">📖 ${m}</div>`);
-
-  // Markdown headings, quotes, lists, bold, italic
   html = html
     .replace(/^### (.+)$/gm, '<h3>$1</h3>')
     .replace(/^## (.+)$/gm, '<h2>$1</h2>')
@@ -426,7 +472,6 @@ function renderCleanEntryHtml(entry) {
     .replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
     .replace(/`([^`\n]+)`/g, '<code>$1</code>');
 
-  // Bullet lists & paragraphs
   const chunks = html.split(/\n{2,}/);
   html = chunks
     .map((block) => {
@@ -441,7 +486,6 @@ function renderCleanEntryHtml(entry) {
     })
     .join('\n');
 
-  // Restore folds
   logicBlocks.forEach((blk, idx) => {
     const fold = `<details class="reader-logic-fold"><summary>⚙️ ${escapeHtml(blk.label)}</summary><pre>${escapeHtml(blk.code)}</pre></details>`;
     html = html.replace(`__READER_FOLD_${idx}__`, fold);
@@ -455,7 +499,7 @@ function renderCleanEntryHtml(entry) {
         .join('')}</div>`
     : '';
 
-  return decBar + (html || '<div class="empty-muted">Entry này chỉ chứa mã logic EJS — mở mục phía trên hoặc bấm <strong>⚡ Chạy thử EJS</strong> để xem nội dung sinh ra.</div>');
+  return decBar + (html || '<div class="empty-muted">Entry này chỉ chứa mã logic EJS — mở mục phía trên hoặc bấm <strong>⚡ Xem EJS</strong> để xem nội dung sinh ra.</div>');
 }
 
 function getFilteredEntries() {
@@ -666,14 +710,12 @@ function renderWorldbookEditor() {
     </div>
   `;
 
-  // Sidebar collapse toggle
   $('#btn-toggle-wb-sidebar').addEventListener('click', () => {
     state.wbSidebarCollapsed = !state.wbSidebarCollapsed;
     $('#wb-layout').classList.toggle('sidebar-collapsed', state.wbSidebarCollapsed);
     $('#btn-toggle-wb-sidebar').textContent = state.wbSidebarCollapsed ? '▶ Danh sách' : '◀ Mở rộng';
   });
 
-  // View mode switcher
   $$('#entry-mode-switcher .seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       state.entryViewMode = btn.dataset.mode;
@@ -681,20 +723,17 @@ function renderWorldbookEditor() {
     });
   });
 
-  // Collapsible settings toggle
   $('#btn-toggle-entry-settings').addEventListener('click', () => {
     state.entrySettingsOpen = !state.entrySettingsOpen;
     renderWorldbookEditor();
   });
 
-  // Quick enabled toggle
   $('#quick-enabled').addEventListener('change', (e) => {
     entry.enabled = e.target.checked;
     updateHeaderBadges();
     renderWorldbook();
   });
 
-  // Bind settings fields
   const syncSettings = () => {
     entry.comment = $('#ed-comment').value;
     const newPos = Number($('#ed-position').value);
@@ -721,7 +760,6 @@ function renderWorldbookEditor() {
     if (el) el.addEventListener(el.type === 'checkbox' ? 'change' : 'input', syncSettings);
   });
 
-  // Live content editing
   const contentTa = $('#ed-content');
   if (contentTa) {
     contentTa.addEventListener('input', () => {
@@ -731,7 +769,6 @@ function renderWorldbookEditor() {
     });
   }
 
-  // If EJS mode active, run evaluation immediately
   if (state.entryViewMode === 'ejs') {
     const outBox = $('#entry-ejs-preview');
     const charLoreBook = state.card.data.character_book?.name || state.card.data.extensions?.world || '';
@@ -822,35 +859,41 @@ function renderVariableLab() {
 
   const recon = buildFourWayReconciliation(state.card, state.liveStatData);
   $('#recon-summary').innerHTML = `
-    <div class="kpi-card"><div class="kpi-val">${recon.summary.total}</div><div class="kpi-lbl">Tổng biến</div></div>
-    <div class="kpi-card"><div class="kpi-val" style="color:var(--ok)">${recon.summary.ok}</div><div class="kpi-lbl">Đồng bộ OK</div></div>
-    <div class="kpi-card"><div class="kpi-val" style="color:${recon.summary.warnings ? 'var(--warn)' : 'var(--ok)'}">${recon.summary.warnings}</div><div class="kpi-lbl">Lệch / Thiếu</div></div>
-    <div class="kpi-card"><div class="kpi-val">${recon.schemaInfo.hasSchema ? 'Có' : 'Không'}</div><div class="kpi-lbl">Zod Schema</div></div>
+    <div class="kpi-card"><div class="kpi-val">${recon.summary.total}</div><div class="kpi-lbl">Tổng đường dẫn</div></div>
+    <div class="kpi-card"><div class="kpi-val" style="color:var(--ok)">${recon.summary.ok}</div><div class="kpi-lbl">Hợp lệ / Đồng bộ</div></div>
+    <div class="kpi-card"><div class="kpi-val" style="color:${recon.summary.warnings ? 'var(--warn)' : 'var(--ok)'}">${recon.summary.warnings}</div><div class="kpi-lbl">Lệch / Thiếu thật</div></div>
+    <div class="kpi-card"><div class="kpi-val">${recon.schemaInfo.hasSchema ? (recon.schemaInfo.hasRecordAnywhere ? 'Zod + record' : 'Zod 4') : 'Không'}</div><div class="kpi-lbl">Schema</div></div>
   `;
 
+  const q = state.reconSearch.trim().toLowerCase();
+  let rows = recon.rows;
+  if (state.reconFilter === 'issues') rows = rows.filter((r) => r.status !== 'OK');
+  else if (state.reconFilter === 'ejs') rows = rows.filter((r) => r.inEjs);
+  if (q) rows = rows.filter((r) => r.path.toLowerCase().includes(q));
+
   const tbody = $('#recon-table tbody');
-  if (!recon.rows.length) {
-    tbody.innerHTML = '<tr><td colspan="7" class="empty-muted">Chưa có biến nào trong thẻ này.</td></tr>';
+  if (!rows.length) {
+    tbody.innerHTML = `<tr><td colspan="6" class="empty-muted">${state.reconFilter === 'issues' ? '✅ Không có biến nào bị lệch hay thiếu!' : 'Không tìm thấy biến khớp bộ lọc.'}</td></tr>`;
   } else {
-    tbody.innerHTML = recon.rows
+    tbody.innerHTML = rows
+      .slice(0, 250)
       .map((r) => {
         const valPreview = r.isContainer
           ? '{...}'
           : r.value === undefined
             ? '—'
-            : String(Array.isArray(r.value) ? `[${r.value.length} mục]` : r.value).slice(0, 32);
+            : String(Array.isArray(r.value) ? `[${r.value.length}]` : r.value).slice(0, 24);
         const badgeCls = r.status === 'OK' ? 'pill-ok' : r.status === 'MISSING_SCHEMA' ? 'pill-warn' : 'pill-err';
         return `<tr>
-          <td><code>${escapeHtml(r.path)}</code></td>
+          <td><code style="word-break:break-all">${escapeHtml(r.path)}</code></td>
           <td>${escapeHtml(valPreview)}</td>
           <td>${r.inInitvar ? '✅' : '❌'}</td>
           <td>${r.inSchema === null ? '—' : r.inSchema ? '✅' : '⚠️'}</td>
-          <td>${r.inMvuRules ? '✅' : '▫️'}</td>
-          <td>${r.inEjs ? `✅ (${r.ejsEntries.length})` : '▫️'}</td>
-          <td><span class="pill ${badgeCls}" title="${escapeHtml(r.note)}">${r.status === 'OK' ? 'OK' : escapeHtml(r.note)}</span></td>
+          <td>${r.inEjs ? `✅(${r.ejsEntries.length})` : '▫️'}</td>
+          <td><span class="pill ${badgeCls}" title="${escapeHtml(r.note)}">${r.status === 'OK' ? escapeHtml(r.note) : escapeHtml(r.note)}</span></td>
         </tr>`;
       })
-      .join('');
+      .join('') + (rows.length > 250 ? `<tr><td colspan="6" class="empty-muted">Đang hiển thị 250/${rows.length} dòng — dùng ô tìm kiếm để lọc nhanh.</td></tr>` : '');
   }
 }
 
@@ -1224,13 +1267,26 @@ function wireEvents() {
   $$('.nav-tab').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
   $$('.subtab').forEach((btn) => btn.addEventListener('click', () => activateMetaSubtab(btn.dataset.subtab)));
 
-  // Live vars Pretty/JSON switcher
   $$('#live-vars-mode .seg-btn').forEach((btn) => {
     btn.addEventListener('click', () => {
       $$('#live-vars-mode .seg-btn').forEach((b) => b.classList.remove('active'));
       btn.classList.add('active');
       state.liveVarsViewMode = btn.dataset.mode;
       renderLiveVarsBox();
+    });
+  });
+
+  // 4-way reconciliation filters
+  $('#recon-search').addEventListener('input', (e) => {
+    state.reconSearch = e.target.value;
+    renderVariableLab();
+  });
+  $$('#recon-filter .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      $$('#recon-filter .seg-btn').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.reconFilter = btn.dataset.rf;
+      renderVariableLab();
     });
   });
 

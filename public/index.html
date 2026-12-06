@@ -96,6 +96,9 @@
               </div>
             </div>
 
+            <!-- Quick 1-click UI/HUD Switcher Bar (StarterUI vs In-game MVU-Zod Status HUD) -->
+            <div class="entry-summary-pills" id="preview-hud-bar" hidden></div>
+
             <!-- Inline source editor (collapsible) -->
             <div class="collapsible-editor" id="preview-raw-drawer" hidden>
               <div class="drawer-head">
@@ -194,7 +197,6 @@
       <!-- TAB 3: VARIABLE TEST LAB (MVU + ZOD + PATCH + EJS + KEYWORDS) -->
       <section class="tab-panel" id="tab-variables">
         <div class="varlab-grid">
-          <!-- Column 1: Live stat_data + Initvar + Patch Simulator -->
           <div class="varlab-col">
             <div class="card-box">
               <div class="section-head">
@@ -221,7 +223,6 @@
             </div>
           </div>
 
-          <!-- Column 2: 4-Way Reconciliation + EJS Batch Test + Keyword Trigger -->
           <div class="varlab-col">
             <div class="card-box">
               <div class="section-head">
@@ -229,15 +230,22 @@
                 <button class="btn btn-xs btn-accent" id="btn-run-full-var-test">⚡ Chạy Full Test Biến</button>
               </div>
               <div id="recon-summary" class="kpi-row"></div>
+              <div class="toolbar-group" style="margin-bottom:8px">
+                <input type="search" id="recon-search" placeholder="Lọc theo tên biến..." style="flex:1;min-width:140px" />
+                <div class="segmented" id="recon-filter">
+                  <button class="seg-btn active" data-rf="issues">Chỉ Lỗi / Cảnh báo</button>
+                  <button class="seg-btn" data-rf="ejs">Có EJS</button>
+                  <button class="seg-btn" data-rf="all">Tất cả</button>
+                </div>
+              </div>
               <div class="table-wrap">
                 <table class="data-table" id="recon-table">
                   <thead>
                     <tr>
-                      <th>Đường dẫn biến</th>
-                      <th>Giá trị sống</th>
-                      <th>initvar</th>
-                      <th>Schema</th>
-                      <th>Rules</th>
+                      <th>Biến</th>
+                      <th>Giá trị</th>
+                      <th>Init</th>
+                      <th>Zod</th>
                       <th>EJS</th>
                       <th>Trạng thái</th>
                     </tr>
@@ -284,7 +292,7 @@
         <div class="subpanel" id="sub-meta-scripts"></div>
       </section>
 
-      <!-- TAB 5: QA 0..7 AUDIT DASHBOARD -->
+      <!-- TAB 5: QA 0..7 DASHBOARD -->
       <section class="tab-panel" id="tab-qa">
         <div class="qa-container">
           <div class="qa-header-bar">
