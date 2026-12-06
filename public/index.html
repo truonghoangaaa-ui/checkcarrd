@@ -11,12 +11,12 @@
 </head>
 <body>
   <div id="app" class="app-shell">
-    <!-- Top Header -->
+    <!-- Compact Single-Row Top Header -->
     <header class="topbar">
       <div class="topbar-left">
         <div class="brand">
           <span class="brand-mark">ST</span>
-          <div>
+          <div class="brand-text">
             <div class="brand-title">ST Card Studio</div>
             <div class="brand-sub" id="card-badge">Chưa nạp thẻ</div>
           </div>
@@ -25,39 +25,39 @@
 
       <nav class="nav-tabs" role="tablist">
         <button class="nav-tab active" data-tab="preview" role="tab">
-          <span class="tab-icon">👁</span> Preview UI
+          👁 Preview UI
         </button>
         <button class="nav-tab" data-tab="worldbook" role="tab">
-          <span class="tab-icon">📚</span> Entry Worldbook <span class="pill" id="count-entries">0</span>
+          📚 Entry <span class="pill" id="count-entries">0</span>
         </button>
         <button class="nav-tab nav-tab-highlight" data-tab="variables" role="tab">
-          <span class="tab-icon">⚡</span> Test Biến <span class="pill pill-accent" id="count-vars">0</span>
+          ⚡ Test Biến <span class="pill pill-accent" id="count-vars">0</span>
         </button>
         <button class="nav-tab" data-tab="meta" role="tab">
-          <span class="tab-icon">🧩</span> Card · Regex · Script
+          🧩 Card · Regex
         </button>
         <button class="nav-tab" data-tab="qa" role="tab">
-          <span class="tab-icon">🛡</span> Kiểm Toán QA <span class="pill" id="count-qa">0</span>
+          🛡 QA <span class="pill" id="count-qa">0</span>
         </button>
       </nav>
 
       <div class="topbar-actions">
-        <label class="btn btn-secondary file-btn" title="Nhập .json, .png (ccv3/chara), .charx hoặc Worldbook">
-          📂 Nạp Card / WB
+        <label class="btn btn-secondary btn-sm file-btn" title="Nhập .json, .png (ccv3/chara), .charx hoặc Worldbook">
+          📂 Nạp
           <input type="file" id="file-input" accept=".json,.png,.charx" hidden />
         </label>
-        <button class="btn btn-accent" id="btn-quick-test-vars" title="Chạy kiểm tra toàn bộ biến [initvar], Schema, EJS ngay">
+        <button class="btn btn-accent btn-sm" id="btn-quick-test-vars" title="Chạy kiểm tra toàn bộ biến [initvar], Schema, EJS ngay">
           ⚡ Test Biến
         </button>
         <div class="dropdown">
-          <button class="btn btn-secondary" id="btn-export-menu">💾 Xuất ▾</button>
+          <button class="btn btn-secondary btn-sm" id="btn-export-menu">💾 Xuất ▾</button>
           <div class="dropdown-menu" id="export-dropdown">
             <button id="btn-export-card">Xuất Character Card (CCv3 .json)</button>
             <button id="btn-export-wb">Xuất Worldbook độc lập (.json)</button>
             <button id="btn-load-demo">Nạp lại Card Demo mẫu</button>
           </div>
         </div>
-        <button class="btn btn-icon" id="btn-theme-toggle" title="Đổi giao diện Sáng / Tối">🌓</button>
+        <button class="btn btn-icon btn-sm" id="btn-theme-toggle" title="Đổi giao diện Sáng / Tối">🌓</button>
       </div>
     </header>
 
@@ -78,21 +78,21 @@
           <div class="preview-main">
             <div class="panel-toolbar">
               <div class="toolbar-group">
-                <label class="inline-label">Nguồn hiển thị:</label>
+                <label class="inline-label">Nguồn:</label>
                 <select id="preview-source-select" class="select-sm"></select>
                 <button class="btn btn-xs btn-secondary" id="btn-edit-preview-source">✏️ Sửa nguồn</button>
               </div>
               <div class="toolbar-group">
                 <label class="toggle-chip" title="Mô phỏng bộ lọc DOMPurify của SillyTavern">
                   <input type="checkbox" id="chk-dompurify" checked />
-                  <span>DOMPurify ST</span>
+                  <span>DOMPurify</span>
                 </label>
                 <div class="segmented" id="viewport-switcher">
                   <button class="seg-btn active" data-vp="desktop">Desktop</button>
                   <button class="seg-btn" data-vp="tablet">768px</button>
                   <button class="seg-btn" data-vp="mobile">360px</button>
                 </div>
-                <button class="btn btn-xs btn-secondary" id="btn-rerender-preview">↻ Render lại</button>
+                <button class="btn btn-xs btn-secondary" id="btn-rerender-preview">↻</button>
               </div>
             </div>
 
@@ -126,30 +126,37 @@
             </div>
           </div>
 
-          <!-- Right Sidebar: Live Variable & Bridge Inspector -->
+          <!-- Right Sidebar: Clean Live Variable & Bridge Inspector -->
           <aside class="preview-inspector">
             <div class="inspector-section">
               <div class="section-head">
-                <h3>Biến Sống (<code>stat_data</code>)</h3>
-                <button class="btn btn-xs btn-secondary" id="btn-reset-live-vars">↺ Reset [initvar]</button>
+                <h3>Biến Sống</h3>
+                <div class="toolbar-group">
+                  <div class="segmented" id="live-vars-mode">
+                    <button class="seg-btn active" data-mode="pretty">Bảng</button>
+                    <button class="seg-btn" data-mode="json">JSON</button>
+                  </div>
+                  <button class="btn btn-xs btn-secondary" id="btn-reset-live-vars" title="Reset về [initvar]">↺</button>
+                </div>
               </div>
-              <div class="hint-text">Tương tác nút bấm trong StarterUI/HUD bên trái sẽ cập nhật trực tiếp tại đây.</div>
-              <pre class="json-viewer" id="live-vars-preview">{}</pre>
+              <div class="hint-text">Bấm nút trong StarterUI/HUD bên trái — biến sẽ nhảy ngay tại đây.</div>
+              <div id="live-vars-pretty" class="var-cards-wrap"></div>
+              <pre class="json-viewer" id="live-vars-preview" hidden>{}</pre>
             </div>
 
             <div class="inspector-section">
               <div class="section-head">
-                <h3>Nhật Ký Cầu Nối TavernHelper</h3>
+                <h3>Nhật Ký Tương Tác</h3>
                 <button class="btn btn-xs btn-ghost" id="btn-clear-bridge-log">Xóa</button>
               </div>
               <div class="bridge-log" id="bridge-log">
-                <div class="empty-muted">Chưa có tương tác từ iframe...</div>
+                <div class="empty-muted">Chưa có tương tác từ giao diện...</div>
               </div>
             </div>
 
             <div class="inspector-section">
               <div class="section-head">
-                <h3>Regex Đã Chạy (Display Plane)</h3>
+                <h3>Regex Đã Chạy</h3>
               </div>
               <div class="regex-trace" id="preview-regex-trace"></div>
             </div>
@@ -157,12 +164,12 @@
         </div>
       </section>
 
-      <!-- TAB 2: WORLDBOOK EXPLORER & EDITOR -->
+      <!-- TAB 2: WORLDBOOK EXPLORER & CLEAN READER/EDITOR -->
       <section class="tab-panel" id="tab-worldbook">
-        <div class="wb-layout">
-          <aside class="wb-sidebar">
+        <div class="wb-layout" id="wb-layout">
+          <aside class="wb-sidebar" id="wb-sidebar">
             <div class="wb-search-box">
-              <input type="search" id="wb-search" placeholder="Tìm theo tên, ID, từ khóa, nội dung... (Ctrl+K)" />
+              <input type="search" id="wb-search" placeholder="Tìm entry... (Ctrl+K)" />
               <button class="btn btn-xs btn-primary" id="btn-new-entry" title="Thêm entry mới">+ Mới</button>
             </div>
             <div class="wb-filters" id="wb-filters">
@@ -170,7 +177,7 @@
               <button class="filter-chip" data-filter="enabled">Bật</button>
               <button class="filter-chip" data-filter="disabled">Tắt / getwi</button>
               <button class="filter-chip" data-filter="constant">Constant</button>
-              <button class="filter-chip" data-filter="ejs">Có EJS</button>
+              <button class="filter-chip" data-filter="ejs">EJS</button>
               <button class="filter-chip" data-filter="depth01">@D0-D1</button>
               <button class="filter-chip" data-filter="initvar">[initvar]</button>
             </div>
@@ -179,7 +186,7 @@
           </aside>
 
           <div class="wb-editor-pane" id="wb-editor-pane">
-            <div class="empty-state">Chọn một Entry bên trái để đọc, sửa hoặc chạy thử EJS.</div>
+            <div class="empty-state">Chọn một Entry bên trái để đọc sạch hoặc chỉnh sửa.</div>
           </div>
         </div>
       </section>
@@ -194,7 +201,7 @@
                 <h3>1. Khởi Tạo <code>[initvar]</code> & Biến Hiện Hành</h3>
                 <div class="toolbar-group">
                   <button class="btn btn-xs btn-secondary" id="btn-reparse-initvar">↻ Nạp lại [initvar]</button>
-                  <button class="btn btn-xs btn-primary" id="btn-apply-manual-vars">Lưu JSON biến</button>
+                  <button class="btn btn-xs btn-primary" id="btn-apply-manual-vars">Lưu biến</button>
                 </div>
               </div>
               <div id="initvar-diagnostics" class="alert-stack"></div>

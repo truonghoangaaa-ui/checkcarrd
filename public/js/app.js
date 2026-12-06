@@ -18,6 +18,7 @@ import {
   POSITION_LABELS,
   SELECTIVE_LOGIC_LABELS,
 } from './card-parser.js';
+import { parseInitvarYaml } from './yaml-parser.js';
 import {
   initializeVariablesFromCard,
   buildFourWayReconciliation,
@@ -38,9 +39,13 @@ import { createDemoCard } from './demo-card.js';
 const state = {
   card: null,
   liveStatData: {},
+  liveVarsViewMode: 'pretty', // 'pretty' | 'json'
   customPreviewMessage: `<thought>\nKiểm tra trạng thái thương cảng sau cơn mưa lớn.\n</thought>\n\n<content>\nTiếng bước chân vang lên trên bến gỗ §h#d4a853Thương Cảng Ánh Trăng§h. Thuyền trưởng §nCassian|Chỉ huy tàu tuần tra Hắc Ưng§n ngẩng đầu nhìn bóng người vừa bước ra khỏi quán rượu.\n</content>\n\n<UpdateVariable>\n<JSONPatch>\n[\n  {"op": "delta", "path": "/Nhân_vật/HP", "value": -10},\n  {"op": "replace", "path": "/Thế_giới/Năm_AN", "value": 990},\n  {"op": "insert", "path": "/Nhân_vật/Túi_đồ/-", "value": "Giấy thông hành dấu sáp đỏ"}\n]\n</JSONPatch>\n</UpdateVariable>`,
   selectedPreviewSource: 'first_mes',
   selectedEntryId: null,
+  entryViewMode: 'read', // 'read' | 'edit' | 'ejs'
+  entrySettingsOpen: false,
+  wbSidebarCollapsed: false,
   wbFilter: 'all',
   wbSearch: '',
   bridgeLogs: [],
@@ -92,7 +97,7 @@ function loadCard(rawJson, sourceMeta = {}) {
 function updateHeaderBadges() {
   const d = state.card.data;
   const entries = d.character_book?.entries || [];
-  $('#card-badge').textContent = `${d.name} · ${state.card.spec || 'CCv3'}`;
+  $('#card-badge').textContent = `${d.name}`;
   $('#count-entries').textContent = entries.length;
   $('#count-vars').textContent = Object.keys(state.liveStatData || {}).length;
   $('#count-regex').textContent = (d.extensions?.regex_scripts || []).length;
@@ -102,8 +107,81 @@ function updateHeaderBadges() {
   state.lastQa = qa;
   const qaPill = $('#count-qa');
   const totalBad = qa.counts.CRITICAL + qa.counts.MAJOR;
-  qaPill.textContent = totalBad > 0 ? `${totalBad} lỗi` : 'OK';
+  qaPill.textContent = totalBad > 0 ? `${totalBad}` : 'OK';
   qaPill.className = `pill ${qa.counts.CRITICAL > 0 ? 'pill-err' : qa.counts.MAJOR > 0 ? 'pill-warn' : 'pill-ok'}`;
+}
+
+/* ==========================================
+   HUMAN-READABLE STRUCTURED VARIABLE CARDS
+   ========================================== */
+
+function formatReadableValue(val) {
+  if (val === null || val === undefined) return '<span class="hint-text">—</span>';
+  if (typeof val === 'boolean') return val ? '✅ Có' : '▫️ Không';
+  if (Array.isArray(val)) {
+    if (!val.length) return '<span class="hint-text">(trống)</span>';
+    return `<div class="var-val-list">${val
+      .map((item) => `<span class="var-chip">${escapeHtml(typeof item === 'object' ? JSON.stringify(item) : String(item))}</span>`)
+      .join('')}</div>`;
+  }
+  if (typeof val === 'object') {
+    return Object.entries(val)
+      .map(([k, v]) => `<div><span class="var-key">${escapeHtml(k.replace(/_/g, ' '))}:</span> ${escapeHtml(String(v))}</div>`)
+      .join('');
+  }
+  return escapeHtml(String(val));
+}
+
+function renderStructuredVarCards(obj) {
+  const entries = Object.entries(obj || {});
+  if (!entries.length) {
+    return '<div class="empty-muted">Chưa có biến trạng thái nào.</div>';
+  }
+
+  const rootScalars = [];
+  const groups = [];
+
+  for (const [k, v] of entries) {
+    if (v !== null && typeof v === 'object' && !Array.isArray(v)) {
+      groups.push([k, v]);
+    } else {
+      rootScalars.push([k, v]);
+    }
+  }
+
+  const htmlParts = [];
+
+  for (const [groupName, groupObj] of groups) {
+    const rows = Object.entries(groupObj)
+      .map(
+        ([k, v]) => `<div class="var-kv-row">
+          <span class="var-key">${escapeHtml(k.replace(/_/g, ' '))}</span>
+          <span class="var-val">${formatReadableValue(v)}</span>
+        </div>`
+      )
+      .join('');
+    htmlParts.push(`<div class="var-group-card">
+      <div class="var-group-title">${escapeHtml(groupName.replace(/_/g, ' '))}</div>
+      ${rows}
+    </div>`);
+  }
+
+  if (rootScalars.length) {
+    const rows = rootScalars
+      .map(
+        ([k, v]) => `<div class="var-kv-row">
+          <span class="var-key">${escapeHtml(k.replace(/_/g, ' '))}</span>
+          <span class="var-val">${formatReadableValue(v)}</span>
+        </div>`
+      )
+      .join('');
+    htmlParts.push(`<div class="var-group-card">
+      <div class="var-group-title">Thông tin khác</div>
+      ${rows}
+    </div>`);
+  }
+
+  return htmlParts.join('');
 }
 
 /* ===========================
@@ -114,12 +192,12 @@ function populatePreviewSources() {
   const sel = $('#preview-source-select');
   const d = state.card.data;
   const opts = [
-    { value: 'first_mes', label: 'first_mes (Lời mở đầu / StarterUI)' },
+    { value: 'first_mes', label: 'first_mes (Mở đầu / StarterUI)' },
     ...(d.alternate_greetings || []).map((_, idx) => ({
       value: `alt_${idx}`,
       label: `alternate_greetings[${idx}]`,
     })),
-    { value: 'custom', label: 'Tin nhắn Test tùy chỉnh (Văn Sắc / Patch)' },
+    { value: 'custom', label: 'Tin nhắn Test (Văn Sắc / Patch)' },
   ];
   sel.innerHTML = opts.map((o) => `<option value="${o.value}">${escapeHtml(o.label)}</option>`).join('');
   if (opts.some((o) => o.value === state.selectedPreviewSource)) {
@@ -174,13 +252,11 @@ function renderPreview() {
   const rxRes = runRegexPipeline(rawText, regexScripts, { plane: 'display', placement: 2, depth: 0 });
   const { blocks, rawScriptWarnings } = extractRenderBlocks(rxRes.text);
 
-  // Warnings
   const allWarnings = [...rxRes.warnings, ...rawScriptWarnings];
   $('#preview-warnings').innerHTML = allWarnings
     .map((w) => `<div class="alert alert-warn">⚠️ ${escapeHtml(w)}</div>`)
     .join('');
 
-  // Render blocks
   const outEl = $('#preview-render-output');
   outEl.innerHTML = '';
   state.activeBridgeIds.clear();
@@ -207,7 +283,6 @@ function renderPreview() {
     });
   }
 
-  // Regex trace
   const traceEl = $('#preview-regex-trace');
   if (rxRes.trace.length === 0) {
     traceEl.innerHTML = '<div class="empty-muted">Không có Regex display nào đang bật.</div>';
@@ -228,7 +303,13 @@ function renderPreview() {
 
 function renderLiveVarsBox() {
   const pretty = JSON.stringify(state.liveStatData || {}, null, 2);
+  $('#live-vars-pretty').innerHTML = renderStructuredVarCards(state.liveStatData);
   $('#live-vars-preview').textContent = pretty;
+
+  const showJson = state.liveVarsViewMode === 'json';
+  $('#live-vars-pretty').hidden = showJson;
+  $('#live-vars-preview').hidden = !showJson;
+
   const editor = $('#varlab-json-editor');
   if (editor && document.activeElement !== editor) {
     editor.value = pretty;
@@ -246,7 +327,7 @@ function addBridgeLog(level, message) {
 function renderBridgeLog() {
   const el = $('#bridge-log');
   if (!state.bridgeLogs.length) {
-    el.innerHTML = '<div class="empty-muted">Chưa có tương tác từ iframe...</div>';
+    el.innerHTML = '<div class="empty-muted">Chưa có tương tác từ giao diện...</div>';
     return;
   }
   el.innerHTML = state.bridgeLogs
@@ -254,7 +335,6 @@ function renderBridgeLog() {
     .join('');
 }
 
-// Listen to interactive iframe bridge messages
 window.addEventListener('message', (event) => {
   const msg = event.data;
   if (!msg || !msg.__stStudioBridge) return;
@@ -265,8 +345,8 @@ window.addEventListener('message', (event) => {
   } else if (msg.type === 'vars_updated') {
     state.liveStatData = deepClone(msg.payload.stat_data || {});
     renderLiveVarsBox();
-    addBridgeLog('ok', `${msg.payload.api}() cập nhật stat_data thành công!`);
-    toast('Biến stat_data vừa được cập nhật từ giao diện tương tác!', 'ok');
+    addBridgeLog('ok', `${msg.payload.api}() cập nhật biến thành công!`);
+    toast('Biến đã được cập nhật từ giao diện tương tác!', 'ok');
   } else if (msg.type === 'slash') {
     addBridgeLog('ok', `triggerSlash: ${msg.payload.cmd}`);
   } else if (msg.type === 'chat_op') {
@@ -276,9 +356,107 @@ window.addEventListener('message', (event) => {
   }
 });
 
-/* ===========================
-   TAB 2: WORLDBOOK EXPLORER
-   =========================== */
+/* ==================================================
+   TAB 2: WORLDBOOK CLEAN READER & SPACIOUS EDITOR
+   ================================================== */
+
+function renderCleanEntryHtml(entry) {
+  const raw = String(entry.content || '').trim();
+  if (!raw) {
+    return '<div class="empty-muted">Entry này chưa có nội dung. Chuyển sang tab <strong>✏️ Sửa nội dung</strong> để viết.</div>';
+  }
+
+  // Case 1: [initvar] YAML -> render clean human-readable cards (no raw JSON!)
+  const cLower = (entry.comment || '').toLowerCase();
+  if (cLower.includes('[initvar]') || cLower === 'initvar' || /^\s*<initvar>/i.test(raw)) {
+    const parsed = parseInitvarYaml(raw);
+    if (parsed.errors.length === 0 && Object.keys(parsed.data || {}).length > 0) {
+      return `
+        <div class="hint-text" style="margin-bottom:12px">Hiển thị dạng bảng dễ đọc từ <code>[initvar]</code> (bấm <strong>✏️ Sửa nội dung</strong> nếu cần sửa YAML gốc):</div>
+        <div class="reader-kv-grid">${renderStructuredVarCards(parsed.data)}</div>
+      `;
+    }
+  }
+
+  // Case 2: Extract EJS logic blocks & decorators so reading prose isn't polluted by code/JSON
+  const logicBlocks = [];
+  let text = raw.replace(/\r\n/g, '\n');
+
+  // Pull leading @@decorators
+  const decorators = [];
+  text = text.replace(/^(?:@@[a-z_]+[^\n]*\n?)+/i, (m) => {
+    decorators.push(m.trim());
+    return '';
+  });
+
+  // Pull <% ... %> code blocks into neat collapsible folds
+  text = text.replace(/<%[_=#-]?[\s\S]*?[_-]?%>/g, (m) => {
+    const idx = logicBlocks.length;
+    logicBlocks.push({ label: 'Khối logic EJS', code: m.trim() });
+    return `\n__READER_FOLD_${idx}__\n`;
+  });
+
+  // Pull <UpdateVariable> / <JSONPatch> blocks into neat folds so raw JSON never clutters prose
+  text = text.replace(/<UpdateVariable>[\s\S]*?<\/UpdateVariable>/gi, (m) => {
+    const idx = logicBlocks.length;
+    logicBlocks.push({ label: 'Ví dụ mẫu <UpdateVariable> (ẩn bớt JSON)', code: m.trim() });
+    return `\n__READER_FOLD_${idx}__\n`;
+  });
+
+  // Pull fenced ```json ... ``` blocks into folds
+  text = text.replace(/```json\s*\n([\s\S]*?)```/gi, (_, inner) => {
+    const idx = logicBlocks.length;
+    logicBlocks.push({ label: 'Khối dữ liệu JSON (bấm để mở)', code: inner.trim() });
+    return `\n__READER_FOLD_${idx}__\n`;
+  });
+
+  // Format readable prose cleanly
+  let html = escapeHtml(text.trim());
+
+  // [STAGE N] visual chapter banners
+  html = html.replace(/^\[STAGE\s+(\d+)\][^\n]*/gim, (m) => `<div class="reader-stage-banner">📖 ${m}</div>`);
+
+  // Markdown headings, quotes, lists, bold, italic
+  html = html
+    .replace(/^### (.+)$/gm, '<h3>$1</h3>')
+    .replace(/^## (.+)$/gm, '<h2>$1</h2>')
+    .replace(/^# (.+)$/gm, '<h1>$1</h1>')
+    .replace(/^&gt; (.+)$/gm, '<blockquote>$1</blockquote>')
+    .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
+    .replace(/\*([^*\n]+)\*/g, '<em>$1</em>')
+    .replace(/`([^`\n]+)`/g, '<code>$1</code>');
+
+  // Bullet lists & paragraphs
+  const chunks = html.split(/\n{2,}/);
+  html = chunks
+    .map((block) => {
+      const b = block.trim();
+      if (!b) return '';
+      if (/^<(?:h[1-3]|blockquote|div)|^__READER_FOLD_\d+__$/.test(b)) return b;
+      const lines = b.split('\n');
+      if (lines.every((l) => /^[-*•]\s+/.test(l.trim()))) {
+        return `<ul>${lines.map((l) => `<li>${l.trim().replace(/^[-*•]\s+/, '')}</li>`).join('')}</ul>`;
+      }
+      return `<p>${b.replace(/\n/g, '<br>')}</p>`;
+    })
+    .join('\n');
+
+  // Restore folds
+  logicBlocks.forEach((blk, idx) => {
+    const fold = `<details class="reader-logic-fold"><summary>⚙️ ${escapeHtml(blk.label)}</summary><pre>${escapeHtml(blk.code)}</pre></details>`;
+    html = html.replace(`__READER_FOLD_${idx}__`, fold);
+  });
+
+  const decBar = decorators.length
+    ? `<div style="margin-bottom:12px">${decorators
+        .join('\n')
+        .split('\n')
+        .map((d) => `<span class="pill pill-accent" style="margin-right:6px">${escapeHtml(d)}</span>`)
+        .join('')}</div>`
+    : '';
+
+  return decBar + (html || '<div class="empty-muted">Entry này chỉ chứa mã logic EJS — mở mục phía trên hoặc bấm <strong>⚡ Chạy thử EJS</strong> để xem nội dung sinh ra.</div>');
+}
 
 function getFilteredEntries() {
   const entries = state.card?.data?.character_book?.entries || [];
@@ -306,6 +484,8 @@ function getFilteredEntries() {
 
 function renderWorldbook() {
   if (!state.card) return;
+  $('#wb-layout').classList.toggle('sidebar-collapsed', state.wbSidebarCollapsed);
+
   const allEntries = state.card.data.character_book?.entries || [];
   const filtered = getFilteredEntries();
   const constTokens = allEntries
@@ -314,8 +494,8 @@ function renderWorldbook() {
   const budget = state.card.data.character_book?.token_budget || 2048;
 
   $('#wb-stats-bar').innerHTML = `
-    <span>Hiển thị ${filtered.length}/${allEntries.length}</span>
-    <span>Constant: <strong>${formatNumber(constTokens)}</strong> / ${formatNumber(budget)} tok</span>
+    <span>${filtered.length}/${allEntries.length} entries</span>
+    <span>Const: <strong>${formatNumber(constTokens)}</strong> / ${formatNumber(budget)}t</span>
   `;
 
   const listEl = $('#wb-entry-list');
@@ -366,7 +546,7 @@ function renderWorldbookEditor() {
   const entry = entries.find((e) => e.id === state.selectedEntryId);
 
   if (!entry) {
-    pane.innerHTML = '<div class="empty-state">Chọn một Entry bên trái để đọc, sửa hoặc chạy thử EJS.</div>';
+    pane.innerHTML = '<div class="empty-state">Chọn một Entry bên trái để đọc sạch hoặc chỉnh sửa.</div>';
     return;
   }
 
@@ -375,89 +555,147 @@ function renderWorldbookEditor() {
   const role = entry.extensions?.role ?? 0;
   const selLogic = entry.extensions?.selectiveLogic ?? 0;
   const tok = estimateTokens(entry.content);
+  const isCodeEntry = /<%|@@|registerMvuSchema|<JSONPatch>/i.test(entry.content || '') || (entry.comment || '').toLowerCase().includes('initvar');
 
   pane.innerHTML = `
-    <div class="section-head">
-      <div>
-        <h2 style="margin:0;font-size:17px">${escapeHtml(entry.comment || `Entry #${entry.id}`)}</h2>
-        <div class="hint-text" style="margin:2px 0 0">ID: ${escapeHtml(String(entry.id))} · Ước tính: <strong>${formatNumber(tok)} tokens</strong> · ${entry.content.length} ký tự</div>
+    <div class="entry-topbar">
+      <div class="entry-title-group">
+        <button class="btn btn-xs btn-secondary" id="btn-toggle-wb-sidebar" title="Mở rộng / thu gọn danh sách entry">
+          ${state.wbSidebarCollapsed ? '▶ Danh sách' : '◀ Mở rộng'}
+        </button>
+        <h2 class="entry-heading">${escapeHtml(entry.comment || `Entry #${entry.id}`)}</h2>
       </div>
       <div class="toolbar-group">
-        <button class="btn btn-xs btn-accent" id="btn-test-entry-ejs">⚡ Chạy thử EJS Entry này</button>
-        <button class="btn btn-xs btn-secondary" id="btn-dup-entry">Nhân bản</button>
-        <button class="btn btn-xs btn-danger" id="btn-del-entry">Xóa</button>
+        <div class="segmented" id="entry-mode-switcher">
+          <button class="seg-btn ${state.entryViewMode === 'read' ? 'active' : ''}" data-mode="read">📖 Đọc sạch</button>
+          <button class="seg-btn ${state.entryViewMode === 'edit' ? 'active' : ''}" data-mode="edit">✏️ Sửa nội dung</button>
+          <button class="seg-btn ${state.entryViewMode === 'ejs' ? 'active' : ''}" data-mode="ejs">⚡ Xem EJS</button>
+        </div>
+        <button class="btn btn-xs ${state.entrySettingsOpen ? 'btn-primary' : 'btn-secondary'}" id="btn-toggle-entry-settings">
+          ⚙️ Cài đặt
+        </button>
       </div>
     </div>
 
-    <div class="entry-form-grid">
-      <div class="field-group" style="grid-column: span 2">
-        <label>Tên Entry (comment — dùng cho getwi)</label>
-        <input type="text" id="ed-comment" value="${escapeHtml(entry.comment || '')}" />
+    <div class="entry-summary-pills">
+      <label class="toggle-chip" style="color:var(--text)">
+        <input type="checkbox" id="quick-enabled" ${entry.enabled ? 'checked' : ''} />
+        <span><strong>${entry.enabled ? '🟢 Đang bật' : '⚪ Đang tắt (getwi)'}</strong></span>
+      </label>
+      <span class="pill">${POSITION_LABELS[pos] || pos}${pos === 4 ? ` · D${depth}` : ''}</span>
+      <span class="pill">Order: ${entry.insertion_order ?? 100}</span>
+      ${entry.constant ? '<span class="pill pill-accent">Constant</span>' : ''}
+      ${entry.keys?.length ? `<span class="pill">Từ khóa: ${escapeHtml(entry.keys.slice(0, 4).join(', '))}${entry.keys.length > 4 ? '…' : ''}</span>` : ''}
+      <span class="pill" style="margin-left:auto">${formatNumber(tok)} tokens</span>
+    </div>
+
+    <div class="entry-settings-drawer" id="entry-settings-drawer" ${state.entrySettingsOpen ? '' : 'hidden'}>
+      <div class="entry-form-grid">
+        <div class="field-group" style="grid-column: span 2">
+          <label>Tên Entry (comment — dùng cho getwi)</label>
+          <input type="text" id="ed-comment" value="${escapeHtml(entry.comment || '')}" />
+        </div>
+        <div class="field-group">
+          <label>Position</label>
+          <select id="ed-position">
+            ${[0, 1, 2, 3, 4, 5, 6, 7]
+              .map((p) => `<option value="${p}" ${pos === p ? 'selected' : ''}>${POSITION_LABELS[p]}</option>`)
+              .join('')}
+          </select>
+        </div>
+        <div class="field-group">
+          <label>Order</label>
+          <input type="number" id="ed-order" value="${entry.insertion_order ?? 100}" />
+        </div>
+        <div class="field-group">
+          <label>Depth (@D)</label>
+          <input type="number" id="ed-depth" value="${depth}" min="0" />
+        </div>
+        <div class="field-group">
+          <label>Role</label>
+          <select id="ed-role">
+            <option value="0" ${role === 0 || role === 'system' ? 'selected' : ''}>system (0)</option>
+            <option value="1" ${role === 1 || role === 'user' ? 'selected' : ''}>user (1)</option>
+            <option value="2" ${role === 2 || role === 'assistant' ? 'selected' : ''}>assistant (2)</option>
+          </select>
+        </div>
+        <div class="field-group">
+          <label>Selective Logic</label>
+          <select id="ed-sel-logic">
+            ${[0, 1, 2, 3]
+              .map((l) => `<option value="${l}" ${selLogic === l ? 'selected' : ''}>${SELECTIVE_LOGIC_LABELS[l]}</option>`)
+              .join('')}
+          </select>
+        </div>
       </div>
-      <div class="field-group">
-        <label>Position</label>
-        <select id="ed-position">
-          ${[0, 1, 2, 3, 4, 5, 6, 7]
-            .map((p) => `<option value="${p}" ${pos === p ? 'selected' : ''}>${POSITION_LABELS[p]}</option>`)
-            .join('')}
-        </select>
+
+      <div class="entry-form-grid">
+        <div class="field-group">
+          <label>Từ khóa chính (keys — cách nhau bằng dấu phẩy)</label>
+          <input type="text" id="ed-keys" value="${escapeHtml((entry.keys || []).join(', '))}" />
+        </div>
+        <div class="field-group">
+          <label>Từ khóa phụ (secondary_keys)</label>
+          <input type="text" id="ed-sec-keys" value="${escapeHtml((entry.secondary_keys || []).join(', '))}" />
+        </div>
       </div>
-      <div class="field-group">
-        <label>Order (insertion_order)</label>
-        <input type="number" id="ed-order" value="${entry.insertion_order ?? 100}" />
-      </div>
-      <div class="field-group">
-        <label>Depth (@D)</label>
-        <input type="number" id="ed-depth" value="${depth}" min="0" />
-      </div>
-      <div class="field-group">
-        <label>Role</label>
-        <select id="ed-role">
-          <option value="0" ${role === 0 || role === 'system' ? 'selected' : ''}>system (0)</option>
-          <option value="1" ${role === 1 || role === 'user' ? 'selected' : ''}>user (1)</option>
-          <option value="2" ${role === 2 || role === 'assistant' ? 'selected' : ''}>assistant (2)</option>
-        </select>
-      </div>
-      <div class="field-group">
-        <label>Selective Logic</label>
-        <select id="ed-sel-logic">
-          ${[0, 1, 2, 3]
-            .map((l) => `<option value="${l}" ${selLogic === l ? 'selected' : ''}>${SELECTIVE_LOGIC_LABELS[l]}</option>`)
-            .join('')}
-        </select>
+
+      <div class="checkbox-row">
+        <label><input type="checkbox" id="ed-constant" ${entry.constant ? 'checked' : ''} /> Constant</label>
+        <label><input type="checkbox" id="ed-selective" ${entry.selective ? 'checked' : ''} /> Selective</label>
+        <label><input type="checkbox" id="ed-ignore-budget" ${entry.extensions?.ignore_budget ? 'checked' : ''} /> ignoreBudget</label>
+        <label><input type="checkbox" id="ed-prev-rec" ${entry.extensions?.prevent_recursion ? 'checked' : ''} /> prevent_recursion</label>
+        <label><input type="checkbox" id="ed-excl-rec" ${entry.extensions?.exclude_recursion ? 'checked' : ''} /> exclude_recursion</label>
+        <div style="margin-left:auto;display:flex;gap:6px">
+          <button class="btn btn-xs btn-secondary" id="btn-dup-entry">Nhân bản</button>
+          <button class="btn btn-xs btn-danger" id="btn-del-entry">Xóa Entry</button>
+        </div>
       </div>
     </div>
 
-    <div class="entry-form-grid">
-      <div class="field-group">
-        <label>Từ khóa chính (keys — cách nhau bằng dấu phẩy)</label>
-        <input type="text" id="ed-keys" value="${escapeHtml((entry.keys || []).join(', '))}" />
-      </div>
-      <div class="field-group">
-        <label>Từ khóa phụ (secondary_keys)</label>
-        <input type="text" id="ed-sec-keys" value="${escapeHtml((entry.secondary_keys || []).join(', '))}" />
-      </div>
+    <div class="entry-body-scroll" id="entry-body-scroll">
+      ${
+        state.entryViewMode === 'read'
+          ? `<article class="entry-reader-card">${renderCleanEntryHtml(entry)}</article>`
+          : state.entryViewMode === 'edit'
+            ? `<div style="max-width:960px;margin:0 auto">
+                <textarea id="ed-content" class="prose-textarea ${isCodeEntry ? 'is-code' : ''}" spellcheck="false" placeholder="Nhập nội dung entry tại đây...">${escapeHtml(entry.content || '')}</textarea>
+              </div>`
+            : `<div id="entry-ejs-preview" style="max-width:880px;margin:0 auto"><div class="empty-muted">Đang chạy thử EJS với bộ biến hiện tại...</div></div>`
+      }
     </div>
-
-    <div class="checkbox-row">
-      <label><input type="checkbox" id="ed-enabled" ${entry.enabled ? 'checked' : ''} /> <strong>Bật (enabled)</strong></label>
-      <label><input type="checkbox" id="ed-constant" ${entry.constant ? 'checked' : ''} /> Constant (luôn bật)</label>
-      <label><input type="checkbox" id="ed-selective" ${entry.selective ? 'checked' : ''} /> Selective</label>
-      <label><input type="checkbox" id="ed-ignore-budget" ${entry.extensions?.ignore_budget ? 'checked' : ''} /> ignoreBudget</label>
-      <label><input type="checkbox" id="ed-prev-rec" ${entry.extensions?.prevent_recursion ? 'checked' : ''} /> prevent_recursion</label>
-      <label><input type="checkbox" id="ed-excl-rec" ${entry.extensions?.exclude_recursion ? 'checked' : ''} /> exclude_recursion</label>
-    </div>
-
-    <div class="field-group">
-      <label>Nội dung Entry (content)</label>
-      <textarea id="ed-content" class="code-textarea" rows="16" spellcheck="false">${escapeHtml(entry.content || '')}</textarea>
-    </div>
-
-    <div id="entry-ejs-preview" class="result-box"></div>
   `;
 
-  // Bind live editing
-  const syncField = () => {
+  // Sidebar collapse toggle
+  $('#btn-toggle-wb-sidebar').addEventListener('click', () => {
+    state.wbSidebarCollapsed = !state.wbSidebarCollapsed;
+    $('#wb-layout').classList.toggle('sidebar-collapsed', state.wbSidebarCollapsed);
+    $('#btn-toggle-wb-sidebar').textContent = state.wbSidebarCollapsed ? '▶ Danh sách' : '◀ Mở rộng';
+  });
+
+  // View mode switcher
+  $$('#entry-mode-switcher .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      state.entryViewMode = btn.dataset.mode;
+      renderWorldbookEditor();
+    });
+  });
+
+  // Collapsible settings toggle
+  $('#btn-toggle-entry-settings').addEventListener('click', () => {
+    state.entrySettingsOpen = !state.entrySettingsOpen;
+    renderWorldbookEditor();
+  });
+
+  // Quick enabled toggle
+  $('#quick-enabled').addEventListener('change', (e) => {
+    entry.enabled = e.target.checked;
+    updateHeaderBadges();
+    renderWorldbook();
+  });
+
+  // Bind settings fields
+  const syncSettings = () => {
     entry.comment = $('#ed-comment').value;
     const newPos = Number($('#ed-position').value);
     entry.extensions.position = newPos;
@@ -468,45 +706,57 @@ function renderWorldbookEditor() {
     entry.extensions.selectiveLogic = Number($('#ed-sel-logic').value) || 0;
     entry.keys = $('#ed-keys').value.split(',').map((s) => s.trim()).filter(Boolean);
     entry.secondary_keys = $('#ed-sec-keys').value.split(',').map((s) => s.trim()).filter(Boolean);
-    entry.enabled = $('#ed-enabled').checked;
     entry.constant = $('#ed-constant').checked;
     entry.selective = $('#ed-selective').checked;
     entry.extensions.ignore_budget = $('#ed-ignore-budget').checked;
     entry.extensions.prevent_recursion = $('#ed-prev-rec').checked;
     entry.extensions.exclude_recursion = $('#ed-excl-rec').checked;
-    entry.content = $('#ed-content').value;
+    $('.entry-heading').textContent = entry.comment || `Entry #${entry.id}`;
     updateHeaderBadges();
     renderWorldbookListOnly();
   };
 
-  ['#ed-comment', '#ed-position', '#ed-order', '#ed-depth', '#ed-role', '#ed-sel-logic', '#ed-keys', '#ed-sec-keys', '#ed-enabled', '#ed-constant', '#ed-selective', '#ed-ignore-budget', '#ed-prev-rec', '#ed-excl-rec', '#ed-content'].forEach((id) => {
+  ['#ed-comment', '#ed-position', '#ed-order', '#ed-depth', '#ed-role', '#ed-sel-logic', '#ed-keys', '#ed-sec-keys', '#ed-constant', '#ed-selective', '#ed-ignore-budget', '#ed-prev-rec', '#ed-excl-rec'].forEach((id) => {
     const el = $(id);
-    el.addEventListener(el.tagName === 'INPUT' && el.type === 'checkbox' ? 'change' : 'input', syncField);
+    if (el) el.addEventListener(el.type === 'checkbox' ? 'change' : 'input', syncSettings);
   });
 
-  $('#btn-test-entry-ejs').addEventListener('click', async () => {
+  // Live content editing
+  const contentTa = $('#ed-content');
+  if (contentTa) {
+    contentTa.addEventListener('input', () => {
+      entry.content = contentTa.value;
+      updateHeaderBadges();
+      renderWorldbookListOnly();
+    });
+  }
+
+  // If EJS mode active, run evaluation immediately
+  if (state.entryViewMode === 'ejs') {
     const outBox = $('#entry-ejs-preview');
     const charLoreBook = state.card.data.character_book?.name || state.card.data.extensions?.world || '';
-    const res = await evaluateEjsTemplate(entry.content, {
+    evaluateEjsTemplate(entry.content, {
       entries: state.card.data.character_book?.entries || [],
       charLoreBook,
       variables: { stat_data: deepClone(state.liveStatData) },
-    });
-    outBox.innerHTML = `
-      <div class="result-item">
-        <div class="result-item-head">
-          <span>${res.ok ? '✅ Render EJS thành công' : '❌ Lỗi thực thi EJS'}</span>
-          <span class="pill">${estimateTokens(res.output)} tokens</span>
+    }).then((res) => {
+      if (!outBox) return;
+      outBox.innerHTML = `
+        <div class="entry-reader-card">
+          <div class="section-head">
+            <span><strong>${res.ok ? '✅ Kết quả sau khi chạy EJS' : '❌ Lỗi thực thi EJS'}</strong></span>
+            <span class="pill">${estimateTokens(res.output)} tokens</span>
+          </div>
+          ${res.error ? `<div class="alert alert-err">${escapeHtml(res.error)}</div>` : ''}
+          ${res.warnings.map((w) => `<div class="alert alert-warn">⚠️ ${escapeHtml(w)}</div>`).join('')}
+          ${res.pulledEntries.length ? `<div class="hint-text">Đã kéo qua <code>getwi()</code>: ${res.pulledEntries.map((p) => `<span class="pill pill-accent">${escapeHtml(p.comment)}</span>`).join(' ')}</div>` : ''}
+          <div style="margin-top:12px;white-space:pre-wrap">${escapeHtml(res.output || '(Không xuất nội dung với bộ biến hiện tại — thử đổi biến trong tab Test Biến)')}</div>
         </div>
-        ${res.error ? `<div class="alert alert-err" style="margin-top:8px">${escapeHtml(res.error)}</div>` : ''}
-        ${res.warnings.map((w) => `<div class="alert alert-warn" style="margin-top:6px">⚠️ ${escapeHtml(w)}</div>`).join('')}
-        ${res.pulledEntries.length ? `<div class="hint-text" style="margin-top:6px">Đã kéo via getwi(): ${res.pulledEntries.map((p) => `<code>${escapeHtml(p.comment)}</code>`).join(', ')}</div>` : ''}
-        <div class="result-output">${escapeHtml(res.output || '(Chuỗi rỗng — không bơm nội dung vào prompt với bộ biến hiện tại)')}</div>
-      </div>
-    `;
-  });
+      `;
+    });
+  }
 
-  $('#btn-dup-entry').addEventListener('click', () => {
+  $('#btn-dup-entry')?.addEventListener('click', () => {
     const copy = deepClone(entry);
     const maxId = entries.reduce((m, x) => Math.max(m, Number(x.id) || 0), 0);
     copy.id = maxId + 1;
@@ -518,7 +768,7 @@ function renderWorldbookEditor() {
     toast('Đã nhân bản entry.', 'ok');
   });
 
-  $('#btn-del-entry').addEventListener('click', () => {
+  $('#btn-del-entry')?.addEventListener('click', () => {
     const idx = entries.findIndex((x) => x.id === entry.id);
     if (idx !== -1) {
       entries.splice(idx, 1);
@@ -546,8 +796,8 @@ function renderWorldbookListOnly() {
     .reduce((sum, e) => sum + estimateTokens(e.content), 0);
   const budget = state.card.data.character_book?.token_budget || 2048;
   $('#wb-stats-bar').innerHTML = `
-    <span>Hiển thị ${filtered.length}/${allEntries.length}</span>
-    <span>Constant: <strong>${formatNumber(constTokens)}</strong> / ${formatNumber(budget)} tok</span>
+    <span>${filtered.length}/${allEntries.length} entries</span>
+    <span>Const: <strong>${formatNumber(constTokens)}</strong> / ${formatNumber(budget)}t</span>
   `;
 }
 
@@ -559,7 +809,6 @@ function renderVariableLab() {
   if (!state.card) return;
   const initRes = initializeVariablesFromCard(state.card);
 
-  // Diagnostics for [initvar]
   const diagEl = $('#initvar-diagnostics');
   const msgs = [];
   if (initRes.errors.length === 0 && initRes.warnings.length === 0) {
@@ -571,12 +820,11 @@ function renderVariableLab() {
 
   $('#varlab-json-editor').value = JSON.stringify(state.liveStatData, null, 2);
 
-  // 4-Way Reconciliation Table
   const recon = buildFourWayReconciliation(state.card, state.liveStatData);
   $('#recon-summary').innerHTML = `
-    <div class="kpi-card"><div class="kpi-val">${recon.summary.total}</div><div class="kpi-lbl">Tổng đường dẫn biến</div></div>
+    <div class="kpi-card"><div class="kpi-val">${recon.summary.total}</div><div class="kpi-lbl">Tổng biến</div></div>
     <div class="kpi-card"><div class="kpi-val" style="color:var(--ok)">${recon.summary.ok}</div><div class="kpi-lbl">Đồng bộ OK</div></div>
-    <div class="kpi-card"><div class="kpi-val" style="color:${recon.summary.warnings ? 'var(--warn)' : 'var(--ok)'}">${recon.summary.warnings}</div><div class="kpi-lbl">Lệch / Cần xem</div></div>
+    <div class="kpi-card"><div class="kpi-val" style="color:${recon.summary.warnings ? 'var(--warn)' : 'var(--ok)'}">${recon.summary.warnings}</div><div class="kpi-lbl">Lệch / Thiếu</div></div>
     <div class="kpi-card"><div class="kpi-val">${recon.schemaInfo.hasSchema ? 'Có' : 'Không'}</div><div class="kpi-lbl">Zod Schema</div></div>
   `;
 
@@ -590,11 +838,11 @@ function renderVariableLab() {
           ? '{...}'
           : r.value === undefined
             ? '—'
-            : JSON.stringify(r.value).slice(0, 32);
+            : String(Array.isArray(r.value) ? `[${r.value.length} mục]` : r.value).slice(0, 32);
         const badgeCls = r.status === 'OK' ? 'pill-ok' : r.status === 'MISSING_SCHEMA' ? 'pill-warn' : 'pill-err';
         return `<tr>
           <td><code>${escapeHtml(r.path)}</code></td>
-          <td><code>${escapeHtml(valPreview)}</code></td>
+          <td>${escapeHtml(valPreview)}</td>
           <td>${r.inInitvar ? '✅' : '❌'}</td>
           <td>${r.inSchema === null ? '—' : r.inSchema ? '✅' : '⚠️'}</td>
           <td>${r.inMvuRules ? '✅' : '▫️'}</td>
@@ -712,7 +960,6 @@ function renderMetaWorkspace() {
   bindMeta('#meta-scen', (v) => (d.scenario = v));
   bindMeta('#meta-notes', (v) => (d.creator_notes = v));
 
-  // Subpanel: Regex Dual-Plane Studio
   const regexScripts = d.extensions?.regex_scripts || [];
   $('#sub-meta-regex').innerHTML = `
     <div class="varlab-grid" style="padding:0;height:auto">
@@ -828,7 +1075,6 @@ function renderMetaWorkspace() {
     `;
   });
 
-  // Subpanel: TavernHelper Scripts
   const scripts = d.extensions?.tavern_helper?.scripts || [];
   $('#sub-meta-scripts').innerHTML = `
     <div class="card-box" style="max-width:980px">
@@ -883,9 +1129,9 @@ function renderQaDashboard() {
 
   $('#qa-summary').innerHTML = `
     <div class="kpi-card"><div class="kpi-val" style="color:${qa.passed ? 'var(--ok)' : 'var(--err)'}">${qa.passed ? 'PASS' : 'CẦN SỬA'}</div><div class="kpi-lbl">Trạng thái tổng</div></div>
-    <div class="kpi-card"><div class="kpi-val" style="color:var(--err)">${qa.counts.CRITICAL}</div><div class="kpi-lbl">CRITICAL (Chặn chạy)</div></div>
-    <div class="kpi-card"><div class="kpi-val" style="color:var(--warn)">${qa.counts.MAJOR}</div><div class="kpi-lbl">MAJOR (Nên sửa)</div></div>
-    <div class="kpi-card"><div class="kpi-val" style="color:var(--text-muted)">${qa.counts.MINOR}</div><div class="kpi-lbl">MINOR (Gợi ý)</div></div>
+    <div class="kpi-card"><div class="kpi-val" style="color:var(--err)">${qa.counts.CRITICAL}</div><div class="kpi-lbl">CRITICAL</div></div>
+    <div class="kpi-card"><div class="kpi-val" style="color:var(--warn)">${qa.counts.MAJOR}</div><div class="kpi-lbl">MAJOR</div></div>
+    <div class="kpi-card"><div class="kpi-val" style="color:var(--text-muted)">${qa.counts.MINOR}</div><div class="kpi-lbl">MINOR</div></div>
   `;
 
   const listEl = $('#qa-issue-list');
@@ -917,6 +1163,7 @@ function renderQaDashboard() {
       if (!target) return;
       if (target.type === 'entry') {
         state.selectedEntryId = target.id;
+        state.entryViewMode = 'edit';
         switchTab('worldbook');
       } else if (target.type === 'variables') {
         switchTab('variables');
@@ -974,11 +1221,19 @@ async function handleFileUpload(file) {
 }
 
 function wireEvents() {
-  // Navigation tabs
   $$('.nav-tab').forEach((btn) => btn.addEventListener('click', () => switchTab(btn.dataset.tab)));
   $$('.subtab').forEach((btn) => btn.addEventListener('click', () => activateMetaSubtab(btn.dataset.subtab)));
 
-  // File upload + drag/drop
+  // Live vars Pretty/JSON switcher
+  $$('#live-vars-mode .seg-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      $$('#live-vars-mode .seg-btn').forEach((b) => b.classList.remove('active'));
+      btn.classList.add('active');
+      state.liveVarsViewMode = btn.dataset.mode;
+      renderLiveVarsBox();
+    });
+  });
+
   $('#file-input').addEventListener('change', (e) => {
     handleFileUpload(e.target.files?.[0]);
     e.target.value = '';
@@ -998,7 +1253,6 @@ function wireEvents() {
     if (file) handleFileUpload(file);
   });
 
-  // Topbar quick actions
   $('#btn-quick-test-vars').addEventListener('click', async () => {
     switchTab('variables');
     const res = await runBatchEjsTest();
@@ -1010,7 +1264,6 @@ function wireEvents() {
     html.dataset.theme = html.dataset.theme === 'dark' ? 'light' : 'dark';
   });
 
-  // Export dropdown
   const dd = $('.dropdown');
   $('#btn-export-menu').addEventListener('click', (e) => {
     e.stopPropagation();
@@ -1033,7 +1286,6 @@ function wireEvents() {
     toast('Đã nạp lại Card Demo mẫu.', 'ok');
   });
 
-  // Preview controls
   $('#preview-source-select').addEventListener('change', (e) => {
     state.selectedPreviewSource = e.target.value;
     renderPreview();
@@ -1074,7 +1326,6 @@ function wireEvents() {
     renderBridgeLog();
   });
 
-  // Worldbook controls
   $('#wb-search').addEventListener('input', (e) => {
     state.wbSearch = e.target.value;
     renderWorldbook();
@@ -1113,12 +1364,12 @@ function wireEvents() {
     };
     entries.push(created);
     state.selectedEntryId = created.id;
+    state.entryViewMode = 'edit';
     updateHeaderBadges();
     renderWorldbook();
     toast('Đã tạo entry mới.', 'ok');
   });
 
-  // Variable Lab controls
   $('#btn-reparse-initvar').addEventListener('click', () => {
     const initRes = initializeVariablesFromCard(state.card);
     state.liveStatData = deepClone(initRes.statData);
@@ -1187,7 +1438,6 @@ function wireEvents() {
     toast('Đã quét lại toàn bộ QA 0–7!', 'ok');
   });
 
-  // Keyboard shortcuts
   window.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
       e.preventDefault();
