@@ -194,6 +194,56 @@ export function createMiniLodash() {
       if (Number.isNaN(n)) return min;
       return Math.min(max, Math.max(min, n));
     },
+    random(a = 0, b = 1, floating = false) {
+      const lo = Math.min(a, b);
+      const hi = Math.max(a, b);
+      if (floating || !Number.isInteger(lo) || !Number.isInteger(hi)) return lo + Math.random() * (hi - lo);
+      return lo + Math.floor(Math.random() * (hi - lo + 1));
+    },
+    sample(arr) {
+      const list = Array.isArray(arr) ? arr : Object.values(arr || {});
+      return list.length ? list[Math.floor(Math.random() * list.length)] : undefined;
+    },
+    shuffle(arr) {
+      const list = [...(arr || [])];
+      for (let i = list.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [list[i], list[j]] = [list[j], list[i]];
+      }
+      return list;
+    },
+    uniq: (arr) => [...new Set(arr || [])],
+    takeRight: (arr, n = 1) => (arr || []).slice(Math.max(0, (arr || []).length - n)),
+    take: (arr, n = 1) => (arr || []).slice(0, n),
+    sum: (arr) => (arr || []).reduce((a, b) => a + (Number(b) || 0), 0),
+    isEmpty: (v) => v == null || (typeof v === 'object' ? Object.keys(v).length === 0 : String(v).length === 0),
+    isNil: (v) => v == null,
+    isString: (v) => typeof v === 'string',
+    isNumber: (v) => typeof v === 'number',
+    isArray: Array.isArray,
+    isPlainObject: (v) => v !== null && typeof v === 'object' && !Array.isArray(v),
+    keys: (o) => Object.keys(o || {}),
+    values: (o) => Object.values(o || {}),
+    entries: (o) => Object.entries(o || {}),
+    toPairs: (o) => Object.entries(o || {}),
+    fromPairs: (p) => Object.fromEntries(p || []),
+    pickBy(o, fn = Boolean) {
+      return Object.fromEntries(Object.entries(o || {}).filter(([k, v]) => fn(v, k)));
+    },
+    omitBy(o, fn = Boolean) {
+      return Object.fromEntries(Object.entries(o || {}).filter(([k, v]) => !fn(v, k)));
+    },
+    mapValues(o, fn) {
+      return Object.fromEntries(Object.entries(o || {}).map(([k, v]) => [k, fn(v, k)]));
+    },
+    filter: (c, fn) => (Array.isArray(c) ? c : Object.values(c || {})).filter(fn),
+    map: (c, fn) => (Array.isArray(c) ? c : Object.values(c || {})).map(fn),
+    find: (c, fn) => (Array.isArray(c) ? c : Object.values(c || {})).find(fn),
+    includes: (c, v) => (Array.isArray(c) || typeof c === 'string' ? c.includes(v) : Object.values(c || {}).includes(v)),
+    size: (c) => (Array.isArray(c) || typeof c === 'string' ? c.length : Object.keys(c || {}).length),
+    round: (n, p = 0) => Math.round(Number(n) * 10 ** p) / 10 ** p,
+    toNumber: (v) => Number(v),
+    escape: (s) => escapeHtml(s),
     merge(target, ...sources) {
       for (const src of sources) {
         if (!src || typeof src !== 'object') continue;

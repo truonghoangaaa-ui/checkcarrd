@@ -6,7 +6,10 @@
   "description": "SillyTavern Character Card, Worldbook, UI Previewer & MVU/EJS Variable Tester ready for Cloudflare Workers",
   "scripts": {
     "dev": "wrangler dev",
-    "deploy": "wrangler deploy"
+    "serve": "node scripts/serve.mjs",
+    "deploy": "wrangler deploy",
+    "test": "node --test tests/engine.test.mjs",
+    "qa": "node scripts/qa-cli.mjs"
   },
   "devDependencies": {
     "wrangler": "^4.0.0"

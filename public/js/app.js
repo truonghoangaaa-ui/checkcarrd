@@ -34,7 +34,8 @@ import {
   renderSafeProseHtml,
   buildInteractiveIframeSrcdoc,
 } from './preview-engine.js';
-import { runFullQaAudit } from './qa-engine.js';
+import { runFullQaAudit, QA_CATEGORIES, applySafeFixes, formatQaMarkdownReport } from './qa-engine.js';
+import { parseSchemaFromScripts } from './schema-parser.js';
 import { createDemoCard } from './demo-card.js';
 
 const state = {
@@ -55,7 +56,12 @@ const state = {
   bridgeLogs: [],
   activeBridgeIds: new Map(),
   lastQa: null,
+  qaSeverity: 'all',
+  qaSearch: '',
+  qaCollapsed: new Set(),
 };
+
+let qaTimer = null;
 
 const $ = (sel) => document.querySelector(sel);
 const $$ = (sel) => [...document.querySelectorAll(sel)];
@@ -92,14 +98,16 @@ function loadCard(rawJson, sourceMeta = {}) {
   state.bridgeLogs = [];
 
   updateHeaderBadges();
+  clearTimeout(qaTimer);
+  refreshQa();
   renderPreview();
   renderWorldbook();
   renderVariableLab();
   renderMetaWorkspace();
-  renderQaDashboard();
+  renderQaDashboard(false);
 }
 
-function updateHeaderBadges() {
+function updateHeaderBadges(immediate = false) {
   const d = state.card.data;
   const entries = d.character_book?.entries || [];
   $('#card-badge').textContent = `${d.name}`;
@@ -108,12 +116,23 @@ function updateHeaderBadges() {
   $('#count-regex').textContent = (d.extensions?.regex_scripts || []).length;
   $('#count-scripts').textContent = (d.extensions?.tavern_helper?.scripts || []).length;
 
+  // QA quét toàn card (~0.5–2s với card lớn) → gom các lần gõ phím liên tiếp lại.
+  clearTimeout(qaTimer);
+  qaTimer = setTimeout(() => {
+    refreshQa();
+    if ($('#tab-qa')?.classList.contains('active')) renderQaDashboard(false);
+  }, immediate ? 0 : 400);
+}
+
+function refreshQa() {
+  if (!state.card) return null;
   const qa = runFullQaAudit(state.card, state.liveStatData);
   state.lastQa = qa;
   const qaPill = $('#count-qa');
   const totalBad = qa.counts.CRITICAL + qa.counts.MAJOR;
   qaPill.textContent = totalBad > 0 ? `${totalBad}` : 'OK';
   qaPill.className = `pill ${qa.counts.CRITICAL > 0 ? 'pill-err' : qa.counts.MAJOR > 0 ? 'pill-warn' : 'pill-ok'}`;
+  return qa;
 }
 
 /* ==========================================
@@ -842,17 +861,39 @@ function renderWorldbookListOnly() {
    TAB 3: VARIABLE TEST LAB
    =========================== */
 
+const RECON_LABEL = {
+  CASE_MISMATCH: 'Lệch hoa-thường',
+  NOT_IN_SCHEMA: 'Không có trong Schema',
+  ENUM_MISMATCH: 'Ngoài enum',
+  RUNTIME_UNDEFINED: 'Undefined khi chạy',
+  UNVERIFIED: 'Chưa xác minh',
+};
+
+/** Cây Schema Zod (đọc tĩnh) để kiểm tra đường dẫn JSONPatch; null nếu không chắc chắn. */
+function currentSchemaTree() {
+  const res = parseSchemaFromScripts(state.card?.data?.extensions?.tavern_helper?.scripts || []);
+  return res.confident ? res.root : null;
+}
+
 function renderVariableLab() {
   if (!state.card) return;
   const initRes = initializeVariablesFromCard(state.card);
 
   const diagEl = $('#initvar-diagnostics');
   const msgs = [];
+  const sourceNames = (initRes.sources || []).map((src) => `<strong>${escapeHtml(src.comment || 'initvar')}</strong>`);
   if (initRes.errors.length === 0 && initRes.warnings.length === 0) {
-    msgs.push(`<div class="alert alert-ok">✅ Parse YAML từ <strong>${escapeHtml(initRes.entryComment || 'initvar')}</strong> sạch 100% (không lỗi Colon Trap, đã đặt enabled: false).</div>`);
+    msgs.push(
+      sourceNames.length
+        ? `<div class="alert alert-ok">✅ Parse YAML sạch từ ${sourceNames.join(', ')} (không lỗi Colon Trap, entry đã tắt).</div>`
+        : `<div class="alert alert-ok">✅ Không lỗi khởi tạo biến.</div>`
+    );
+  } else if (sourceNames.length > 1) {
+    msgs.push(`<div class="alert alert-ok">ℹ️ MVU gộp ${sourceNames.length} entry [initvar]: ${sourceNames.join(', ')}</div>`);
   }
-  initRes.errors.forEach((e) => msgs.push(`<div class="alert alert-err">❌ ${escapeHtml(e.message)}</div>`));
-  initRes.warnings.forEach((w) => msgs.push(`<div class="alert ${w.severity === 'CRITICAL' ? 'alert-err' : 'alert-warn'}">⚠️ ${escapeHtml(w.message)}</div>`));
+  const where = (x) => (x.entryId !== undefined && x.entryId !== null ? ` <span class="hint-text">(Entry #${escapeHtml(String(x.entryId))})</span>` : '');
+  initRes.errors.forEach((e) => msgs.push(`<div class="alert alert-err">❌ ${escapeHtml(e.message)}${where(e)}</div>`));
+  initRes.warnings.forEach((w) => msgs.push(`<div class="alert ${w.severity === 'CRITICAL' ? 'alert-err' : 'alert-warn'}">⚠️ ${escapeHtml(w.message)}${where(w)}</div>`));
   diagEl.innerHTML = msgs.join('');
 
   $('#varlab-json-editor').value = JSON.stringify(state.liveStatData, null, 2);
@@ -867,7 +908,7 @@ function renderVariableLab() {
 
   const q = state.reconSearch.trim().toLowerCase();
   let rows = recon.rows;
-  if (state.reconFilter === 'issues') rows = rows.filter((r) => r.status !== 'OK');
+  if (state.reconFilter === 'issues') rows = rows.filter((r) => r.severity);
   else if (state.reconFilter === 'ejs') rows = rows.filter((r) => r.inEjs);
   if (q) rows = rows.filter((r) => r.path.toLowerCase().includes(q));
 
@@ -883,14 +924,15 @@ function renderVariableLab() {
           : r.value === undefined
             ? '—'
             : String(Array.isArray(r.value) ? `[${r.value.length}]` : r.value).slice(0, 24);
-        const badgeCls = r.status === 'OK' ? 'pill-ok' : r.status === 'MISSING_SCHEMA' ? 'pill-warn' : 'pill-err';
+        const badgeCls = r.severity === 'CRITICAL' ? 'pill-err' : r.severity === 'MAJOR' ? 'pill-warn' : r.status === 'OK' ? 'pill-ok' : '';
+        const label = r.status === 'OK' ? r.note : `${RECON_LABEL[r.status] || r.status}`;
         return `<tr>
           <td><code style="word-break:break-all">${escapeHtml(r.path)}</code></td>
           <td>${escapeHtml(valPreview)}</td>
           <td>${r.inInitvar ? '✅' : '❌'}</td>
           <td>${r.inSchema === null ? '—' : r.inSchema ? '✅' : '⚠️'}</td>
           <td>${r.inEjs ? `✅(${r.ejsEntries.length})` : '▫️'}</td>
-          <td><span class="pill ${badgeCls}" title="${escapeHtml(r.note)}">${r.status === 'OK' ? escapeHtml(r.note) : escapeHtml(r.note)}</span></td>
+          <td><span class="pill ${badgeCls}" title="${escapeHtml(r.note)}">${escapeHtml(label)}</span>${r.status !== 'OK' ? `<div class="hint-text recon-note">${escapeHtml(r.note)}</div>` : ''}</td>
         </tr>`;
       })
       .join('') + (rows.length > 250 ? `<tr><td colspan="6" class="empty-muted">Đang hiển thị 250/${rows.length} dòng — dùng ô tìm kiếm để lọc nhanh.</td></tr>` : '');
@@ -912,6 +954,7 @@ async function runBatchEjsTest() {
         <div class="result-item-head">
           <span>${ok ? '✅' : '❌'} ${escapeHtml(r.comment)}</span>
           <div class="toolbar-group">
+            ${r.phase && r.phase !== 'normal' ? `<span class="pill" title="Thứ tự chạy theo decorator">@@${escapeHtml(r.phase)}</span>` : ''}
             ${r.pulledEntries.length ? `<span class="pill pill-accent">getwi: ${r.pulledEntries.length}</span>` : ''}
             <span class="pill">${r.tokens} tok</span>
           </div>
@@ -1165,65 +1208,184 @@ function renderMetaWorkspace() {
    TAB 5: QA 0..7 DASHBOARD
    =========================== */
 
-function renderQaDashboard() {
+const SEV_ORDER = { CRITICAL: 0, MAJOR: 1, MINOR: 2 };
+const FIX_LABEL = {
+  always_enabled: 'Thêm @@always_enabled',
+  world_link: 'Đồng bộ extensions.world',
+  initvar_disable: 'Tắt entry [initvar]',
+};
+
+function jumpToTarget(target) {
+  if (!target) return;
+  if (target.type === 'entry') {
+    state.selectedEntryId = target.id;
+    state.entryViewMode = 'edit';
+    switchTab('worldbook');
+  } else if (target.type === 'variables') {
+    switchTab('variables');
+  } else if (target.type === 'regex') {
+    switchTab('meta');
+    activateMetaSubtab('meta-regex');
+  } else if (target.type === 'scripts') {
+    switchTab('meta');
+    activateMetaSubtab('meta-scripts');
+  } else if (target.type === 'meta') {
+    switchTab('meta');
+    activateMetaSubtab('meta-card');
+  } else if (target.type === 'worldbook') {
+    switchTab('worldbook');
+  }
+}
+
+function afterCardMutation(msg) {
+  renderWorldbook();
+  renderMetaWorkspace();
+  renderVariableLab();
+  clearTimeout(qaTimer);
+  refreshQa();
+  renderQaDashboard(false);
+  if (msg) toast(msg, 'ok');
+}
+
+function renderQaDashboard(recompute = true) {
   if (!state.card) return;
-  const qa = runFullQaAudit(state.card, state.liveStatData);
-  state.lastQa = qa;
+  const qa = recompute || !state.lastQa ? refreshQa() : state.lastQa;
+  const fixable = qa.issues.filter((i) => i.fix);
 
   $('#qa-summary').innerHTML = `
     <div class="kpi-card"><div class="kpi-val" style="color:${qa.passed ? 'var(--ok)' : 'var(--err)'}">${qa.passed ? 'PASS' : 'CẦN SỬA'}</div><div class="kpi-lbl">Trạng thái tổng</div></div>
     <div class="kpi-card"><div class="kpi-val" style="color:var(--err)">${qa.counts.CRITICAL}</div><div class="kpi-lbl">CRITICAL</div></div>
     <div class="kpi-card"><div class="kpi-val" style="color:var(--warn)">${qa.counts.MAJOR}</div><div class="kpi-lbl">MAJOR</div></div>
     <div class="kpi-card"><div class="kpi-val" style="color:var(--text-muted)">${qa.counts.MINOR}</div><div class="kpi-lbl">MINOR</div></div>
+    <div class="kpi-card"><div class="kpi-val">${qa.stats.ejsEntries}/${qa.stats.entries}</div><div class="kpi-lbl">Entry EJS / tổng</div></div>
+    <div class="kpi-card"><div class="kpi-val">${qa.stats.getwiCalls}</div><div class="kpi-lbl">Lệnh getwi đã dò</div></div>
   `;
 
-  const listEl = $('#qa-issue-list');
-  if (!qa.issues.length) {
-    listEl.innerHTML = '<div class="alert alert-ok">🛡 Xuất sắc! Không phát hiện bất kỳ lỗi nào trong toàn bộ 8 hạng mục QA 0–7.</div>';
-    return;
-  }
+  const sevBtn = (val, label) => `<button class="btn btn-xs ${state.qaSeverity === val ? 'btn-accent' : 'btn-secondary'} qa-sev" data-sev="${val}">${label}</button>`;
+  $('#qa-toolbar').innerHTML = `
+    <div class="toolbar-group">
+      ${sevBtn('all', 'Tất cả')}
+      ${sevBtn('CRITICAL', `CRITICAL (${qa.counts.CRITICAL})`)}
+      ${sevBtn('MAJOR', `MAJOR (${qa.counts.MAJOR})`)}
+      ${sevBtn('MINOR', `MINOR (${qa.counts.MINOR})`)}
+      <input type="search" id="qa-search" class="qa-search" placeholder="Lọc theo entry, biến, mô tả…" value="${escapeHtml(state.qaSearch)}" />
+    </div>
+    <div class="toolbar-group">
+      <button class="btn btn-xs btn-secondary" id="btn-qa-copy-md" title="Sao chép báo cáo theo định dạng card/QA.md">📋 Copy báo cáo</button>
+      <button class="btn btn-xs btn-secondary" id="btn-qa-dl-md">⬇ Tải .md</button>
+      <button class="btn btn-xs btn-accent" id="btn-qa-autofix" ${fixable.length ? '' : 'disabled'} title="Chỉ sửa lỗi cơ học an toàn: @@always_enabled, extensions.world, tắt entry [initvar]">🛠 Tự sửa an toàn (${fixable.length})</button>
+    </div>
+  `;
 
-  listEl.innerHTML = qa.issues
-    .map((item, idx) => {
-      const cls = item.severity === 'CRITICAL' ? 'pill-err' : item.severity === 'MAJOR' ? 'pill-warn' : '';
-      return `<div class="result-item">
-        <div class="result-item-head">
-          <div>
-            <span class="pill ${cls}">${item.severity}</span>
-            <span class="pill">${escapeHtml(item.category)}</span>
-            <strong style="margin-left:6px">${escapeHtml(item.title)}</strong>
-          </div>
-          ${item.target ? `<button class="btn btn-xs btn-secondary qa-jump" data-idx="${idx}">Đi tới sửa →</button>` : ''}
+  const q = state.qaSearch.trim().toLowerCase();
+  const visible = qa.issues
+    .map((item, idx) => ({ item, idx }))
+    .filter(({ item }) => state.qaSeverity === 'all' || item.severity === state.qaSeverity)
+    .filter(({ item }) => !q || [item.title, item.detail, item.location, item.suggestion].some((t) => String(t || '').toLowerCase().includes(q)));
+
+  const renderIssue = ({ item, idx }) => {
+    const cls = item.severity === 'CRITICAL' ? 'pill-err' : item.severity === 'MAJOR' ? 'pill-warn' : '';
+    return `<div class="result-item qa-issue sev-${item.severity.toLowerCase()}">
+      <div class="result-item-head">
+        <div class="qa-issue-title">
+          <span class="pill ${cls}">${item.severity}</span>
+          <strong>${escapeHtml(item.title)}</strong>
         </div>
-        <div class="hint-text" style="margin:6px 0 0">${escapeHtml(item.detail)}</div>
-      </div>`;
-    })
-    .join('');
+        <div class="toolbar-group">
+          ${item.fix ? `<button class="btn btn-xs btn-accent qa-fix" data-idx="${idx}">🛠 ${escapeHtml(FIX_LABEL[item.fix.kind] || 'Sửa')}</button>` : ''}
+          ${item.target ? `<button class="btn btn-xs btn-secondary qa-jump" data-idx="${idx}">Đi tới →</button>` : ''}
+        </div>
+      </div>
+      ${item.location ? `<div class="qa-meta"><span class="qa-meta-lbl">Vị trí</span><code>${escapeHtml(item.location)}</code></div>` : ''}
+      <div class="qa-meta"><span class="qa-meta-lbl">Mô tả</span><span>${escapeHtml(item.detail)}</span></div>
+      ${item.suggestion ? `<div class="qa-meta"><span class="qa-meta-lbl">Đề xuất</span><span>${escapeHtml(item.suggestion)}</span></div>` : ''}
+    </div>`;
+  };
 
-  listEl.querySelectorAll('.qa-jump').forEach((btn) => {
-    btn.addEventListener('click', () => {
-      const target = qa.issues[Number(btn.dataset.idx)].target;
-      if (!target) return;
-      if (target.type === 'entry') {
-        state.selectedEntryId = target.id;
-        state.entryViewMode = 'edit';
-        switchTab('worldbook');
-      } else if (target.type === 'variables') {
-        switchTab('variables');
-      } else if (target.type === 'regex') {
-        switchTab('meta');
-        activateMetaSubtab('meta-regex');
-      } else if (target.type === 'scripts') {
-        switchTab('meta');
-        activateMetaSubtab('meta-scripts');
-      } else if (target.type === 'meta') {
-        switchTab('meta');
-        activateMetaSubtab('meta-card');
-      } else if (target.type === 'worldbook') {
-        switchTab('worldbook');
-      }
-    });
+  const groups = QA_CATEGORIES.map((cat) => {
+    const all = qa.issues.filter((i) => i.category === cat.id);
+    const shown = visible
+      .filter(({ item }) => item.category === cat.id)
+      .sort((a, b) => SEV_ORDER[a.item.severity] - SEV_ORDER[b.item.severity]);
+    const key = String(cat.id);
+    const collapsed = state.qaCollapsed.has(key);
+    const worst = all.reduce((w, i) => Math.min(w, SEV_ORDER[i.severity]), 3);
+    const headCls = worst === 0 ? 'pill-err' : worst === 1 ? 'pill-warn' : '';
+    const label = cat.id === 'X' ? 'Bổ sung' : `Hạng mục ${cat.id}`;
+    const desc = escapeHtml(cat.title.replace(/^.*?—\s*/, ''));
+    if (!all.length) {
+      return `<div class="qa-group qa-group-clean"><div class="qa-group-head"><span class="pill pill-ok">✓</span><strong>[${label}]</strong><span class="hint-text">${desc} — Không phát hiện lỗi.</span></div></div>`;
+    }
+    const body = collapsed
+      ? ''
+      : shown.length
+        ? `<div class="stack-list">${shown.map(renderIssue).join('')}</div>`
+        : '<div class="empty-muted">Không có mục nào khớp bộ lọc.</div>';
+    return `<div class="qa-group">
+      <button class="qa-group-head qa-group-toggle" data-key="${key}">
+        <span class="pill ${headCls}">${all.length}</span>
+        <strong>[${label}]</strong>
+        <span class="hint-text">${desc}</span>
+        <span class="qa-caret">${collapsed ? '▸' : '▾'}</span>
+      </button>
+      ${body}
+    </div>`;
   });
+
+  const listEl = $('#qa-issue-list');
+  listEl.innerHTML = (qa.issues.length ? '' : '<div class="alert alert-ok">🛡 Không phát hiện lỗi nào trong 8 hạng mục QA 0–7.</div>') + groups.join('');
+
+  const reportText = () => formatQaMarkdownReport(state.card, qa, { includeMinor: true });
+  $$('.qa-sev').forEach((b) =>
+    b.addEventListener('click', () => {
+      state.qaSeverity = b.dataset.sev;
+      renderQaDashboard(false);
+    })
+  );
+  const search = $('#qa-search');
+  search.addEventListener('input', () => {
+    clearTimeout(search._t);
+    search._t = setTimeout(() => {
+      state.qaSearch = search.value;
+      renderQaDashboard(false);
+      const el = $('#qa-search');
+      el.focus();
+      el.setSelectionRange(el.value.length, el.value.length);
+    }, 200);
+  });
+  $('#btn-qa-copy-md').addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(reportText());
+      toast('Đã copy báo cáo QA (Markdown)!', 'ok');
+    } catch {
+      toast('Trình duyệt chặn clipboard — hãy dùng nút Tải .md', 'err');
+    }
+  });
+  $('#btn-qa-dl-md').addEventListener('click', () => {
+    const slug = (state.card.data.name || 'card').replace(/[^\p{L}\p{N}_-]+/gu, '_');
+    downloadTextFile(`${slug}_QA.md`, reportText(), 'text/markdown;charset=utf-8');
+  });
+  $('#btn-qa-autofix').addEventListener('click', () => {
+    const kinds = [...new Set(fixable.map((i) => i.fix.kind))];
+    const changes = applySafeFixes(state.card, kinds);
+    afterCardMutation(changes.length ? `Đã tự sửa ${changes.length} chỗ (${kinds.map((k) => FIX_LABEL[k] || k).join(', ')}).` : 'Không có gì để sửa.');
+  });
+  listEl.querySelectorAll('.qa-group-toggle').forEach((btn) =>
+    btn.addEventListener('click', () => {
+      const key = btn.dataset.key;
+      if (state.qaCollapsed.has(key)) state.qaCollapsed.delete(key);
+      else state.qaCollapsed.add(key);
+      renderQaDashboard(false);
+    })
+  );
+  listEl.querySelectorAll('.qa-jump').forEach((btn) => btn.addEventListener('click', () => jumpToTarget(qa.issues[Number(btn.dataset.idx)].target)));
+  listEl.querySelectorAll('.qa-fix').forEach((btn) =>
+    btn.addEventListener('click', () => {
+      const fix = qa.issues[Number(btn.dataset.idx)].fix;
+      const changes = applySafeFixes(state.card, [fix.kind], fix.entryId ?? null);
+      afterCardMutation(changes.length ? `Đã sửa: ${FIX_LABEL[fix.kind] || fix.kind}` : 'Không có gì để sửa.');
+    })
+  );
 }
 
 function activateMetaSubtab(name) {
@@ -1456,7 +1618,7 @@ function wireEvents() {
 </UpdateVariable>`;
   });
   $('#btn-run-patch').addEventListener('click', () => {
-    const res = applyUpdateVariableBlock($('#patch-input').value, state.liveStatData);
+    const res = applyUpdateVariableBlock($('#patch-input').value, state.liveStatData, { schemaTree: currentSchemaTree() });
     const outEl = $('#patch-result');
     const parts = [];
     if (res.ok) {
@@ -1489,8 +1651,8 @@ function wireEvents() {
   });
   $('#btn-run-kw-sim').addEventListener('click', runKeywordSim);
   $('#btn-rerun-qa').addEventListener('click', () => {
-    renderQaDashboard();
-    updateHeaderBadges();
+    clearTimeout(qaTimer);
+    renderQaDashboard(true);
     toast('Đã quét lại toàn bộ QA 0–7!', 'ok');
   });
 

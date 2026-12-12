@@ -18,7 +18,42 @@ Công cụ web độc lập (100% chạy phía trình duyệt, không gửi dữ
   - **Giả lập `<UpdateVariable><JSONPatch>`** đủ 5 phép (`replace`, `delta`, `insert`, `remove`, `move`), bắt lỗi tiền tố `/stat_data/...`, hiển thị Diff Trước → Sau.
   - **Chạy thử toàn bộ EJS & `await getwi()`**: Kiểm tra lỗi cú pháp, quên `await`, thiếu `@@always_enabled` liền kề, gộp `@@preprocessing` + `@@generate_before`, lệch hoa-thường tên entry.
   - **Giả lập kích hoạt từ khóa** theo tin nhắn mẫu.
-- **Kiểm toán QA 0–7 tự động** và **Xuất ngược file JSON** (tự đồng bộ `extensions.world === character_book.name`).
+- **Kiểm toán QA 0–7 theo đúng `card/QA.md`** (tab 🛡 QA) và **Xuất ngược file JSON** (tự đồng bộ `extensions.world === character_book.name`).
+
+## Kiểm toán QA (theo card/QA.md)
+
+Báo cáo gom theo đúng 8 hạng mục của QA.md, hạng mục sạch ghi `[Hạng mục X] Không phát hiện lỗi.`, mỗi lỗi có **Vị trí / Mô tả / Đề xuất sửa**. Chỉ báo lỗi đã xác nhận; gợi ý không chắc chắn được hạ xuống MINOR.
+
+| Hạng mục | Kiểm tra |
+| --- | --- |
+| 0 · Cắt xén | Khối ```` ``` ```` lẻ, khối `<UpdateVariable>`/`<JSONPatch>`… mở đầu dòng mà không đóng (bỏ qua chỗ chỉ *nhắc tên* thẻ trong câu), JSON/EJS/script kết thúc đột ngột |
+| 1 · Ngôn ngữ | Ký tự CJK sót trong mô tả, lời chào, entry (ngoài `<% %>`), chuỗi hiển thị của script, regex |
+| 2 · Tên biến | Đối chiếu **cây Schema Zod đọc tĩnh** (hiểu helper kiểu `Obj()`, hàm `buildSchema(z)` với biến cục bộ, `z.record`, `z.array`, union, `.extend`) ↔ `[mvu_update]` ↔ mọi entry `[initvar]` (MVU gộp tất cả) ↔ EJS; lệch hoa-thường = CRITICAL |
+| 3 · Enum | Giá trị trong `[initvar]`, lệnh `replace` của rules, so sánh trong EJS (`===`, alias, `includes`, `switch/case`), regex/script — so với `z.enum` tại đúng đường dẫn |
+| 4 · getvar/getwi | Thiếu tiền tố `stat_data.`; `getwi` tra theo **comment, phân biệt hoa-thường** (gợi ý tên đúng), uid, regex |
+| 5 · EJS | Cú pháp (biên dịch thử, không chạy), `@@always_enabled` cho decorator đặc biệt, `@@preprocessing` + `@@generate_*`, quên `await`, `<%= getwi %>`, đọc biến trước khi khai báo (TDZ), điều kiện tĩnh, nhảy/chồng giai đoạn, macro `{{…}}` |
+| 6 · Script | Cú pháp script TavernHelper, `this` trong arrow, ghi biến ảo ngoài Schema, quy tắc Zod của MVU (`z.coerce.boolean`, `.strict()`, `.passthrough()`, import `z`, `transform` 2 tham số…), YAML Colon Trap, `[initvar]` đang bật |
+| 7 · Logic lớn | Comment trống/trùng, `getwi` tới entry tắt rỗng, biến undefined khi chạy, nhảy giai đoạn, entry tắt không ai gọi (MINOR) |
+| Bổ sung | Spec, `extensions.world`, id trùng, regex lỗi/chậm (ReDoS)/không placement, `<script>` bị DOMPurify cắt, HTML lớn bơm vào prompt, ngân sách token constant |
+
+Nút **🛠 Tự sửa an toàn** chỉ sửa lỗi cơ học (thêm `@@always_enabled`, đồng bộ `extensions.world`, tắt entry `[initvar]`). **📋 Copy báo cáo / ⬇ Tải .md** xuất báo cáo Markdown đúng định dạng QA.md.
+
+### Chạy QA từ dòng lệnh
+
+```bash
+npm run qa -- "đường/dẫn/card.json" another.png         # tóm tắt
+npm run qa -- card.json --md > card_QA.md                # báo cáo Markdown
+npm run qa -- card.json --min=MAJOR --json               # chỉ CRITICAL/MAJOR, dạng JSON
+```
+
+Lệnh trả mã thoát 1 nếu có lỗi CRITICAL (dùng được trong CI).
+
+### Phát triển
+
+```bash
+npm test         # bộ test engine (node:test, không cần cài thêm gì)
+npm run serve    # chạy app tại http://localhost:8788 không cần wrangler
+```
 
 ## Cách đẩy lên GitHub & Host trên Cloudflare Workers
 
@@ -46,7 +81,3 @@ npm install
 npm run dev      # Chạy thử cục bộ tại http://localhost:8787
 npm run deploy   # Deploy thẳng lên Cloudflare Workers
 ```
-
-### Cách 3: Tự động deploy bằng GitHub Actions
-
-Đã có sẵn file `.github/workflows/deploy.yml`. Chỉ cần vào GitHub Repo → **Settings → Secrets and variables → Actions** → thêm secret `CLOUDFLARE_API_TOKEN` (quyền *Edit Cloudflare Workers*).

@@ -272,7 +272,8 @@ const WorldSchema = z.object({
   Thế_giới: z.object({
     Năm_AN: z.coerce.number().transform(v => _.clamp(v, 900, 1050)),
     Địa_điểm: z.string(),
-    Thời_tiết: z.enum(['Quang đãng', 'Mưa nhẹ', 'Bão biển', 'Sương mù'])
+    Thời_tiết: z.enum(['Quang đãng', 'Mưa nhẹ', 'Bão biển', 'Sương mù']),
+    Ghi_chú: z.string().prefault('')
   }),
   Nhân_vật: z.object({
     Tên: z.string(),

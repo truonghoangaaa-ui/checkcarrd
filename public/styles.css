@@ -1364,6 +1364,112 @@ textarea:focus {
   font-size: 18px;
 }
 
+.qa-toolbar {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin: 14px 0;
+}
+
+.qa-toolbar .toolbar-group {
+  flex-wrap: wrap;
+}
+
+.qa-search {
+  min-width: 220px;
+  padding: 5px 10px;
+  font-size: 12px;
+  background: var(--bg-input);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+
+.qa-group {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--bg-elev);
+  margin-bottom: 10px;
+  overflow: hidden;
+}
+
+.qa-group > .stack-list {
+  padding: 0 12px 12px;
+}
+
+.qa-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 10px 12px;
+  background: none;
+  border: 0;
+  color: var(--text);
+  font: inherit;
+  font-size: 13px;
+  text-align: left;
+}
+
+.qa-group-toggle {
+  cursor: pointer;
+}
+
+.qa-group-toggle:hover {
+  background: var(--bg-hover);
+}
+
+.qa-group-clean {
+  opacity: 0.75;
+}
+
+.qa-caret {
+  margin-left: auto;
+  color: var(--text-muted);
+}
+
+.qa-issue {
+  border-left: 3px solid var(--border-strong);
+}
+
+.qa-issue.sev-critical {
+  border-left-color: var(--err);
+}
+
+.qa-issue.sev-major {
+  border-left-color: var(--warn);
+}
+
+.qa-issue-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-width: 0;
+}
+
+.qa-meta {
+  display: grid;
+  grid-template-columns: 72px 1fr;
+  gap: 8px;
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+
+.qa-meta-lbl {
+  color: var(--text-dim);
+  font-weight: 600;
+}
+
+.recon-note {
+  margin-top: 4px;
+  font-size: 11.5px;
+  max-width: 420px;
+}
+
 .empty-state,
 .empty-muted {
   color: var(--text-muted);
