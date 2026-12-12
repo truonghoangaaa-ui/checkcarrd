@@ -36,6 +36,10 @@ import {
 } from './preview-engine.js';
 import { runFullQaAudit, QA_CATEGORIES, applySafeFixes, formatQaMarkdownReport } from './qa-engine.js';
 import { parseSchemaFromScripts } from './schema-parser.js';
+import { Translator } from './translator.js';
+import { planCardTranslation, applyCardTranslation } from './card-translate.js';
+import { splitChapters, buildStoryEntries } from './story-import.js';
+import { listDictionaries, saveDictionary, deleteDictionary } from './dict-store.js';
 import { createDemoCard } from './demo-card.js';
 
 const state = {
@@ -85,6 +89,7 @@ function switchTab(tabName) {
   if (tabName === 'variables') renderVariableLab();
   if (tabName === 'meta') renderMetaWorkspace();
   if (tabName === 'qa') renderQaDashboard();
+  if (tabName === 'import') renderImportTab();
 }
 
 function loadCard(rawJson, sourceMeta = {}) {
@@ -1328,6 +1333,7 @@ function renderQaDashboard(recompute = true) {
         <span class="hint-text">${desc}</span>
         <span class="qa-caret">${collapsed ? '▸' : '▾'}</span>
       </button>
+      ${cat.id === 1 ? '<div class="qa-group-action"><button class="btn btn-xs btn-accent qa-goto-translate">🈯 Dịch phần chữ Hán bằng từ điển →</button></div>' : ''}
       ${body}
     </div>`;
   });
@@ -1379,6 +1385,7 @@ function renderQaDashboard(recompute = true) {
     })
   );
   listEl.querySelectorAll('.qa-jump').forEach((btn) => btn.addEventListener('click', () => jumpToTarget(qa.issues[Number(btn.dataset.idx)].target)));
+  listEl.querySelectorAll('.qa-goto-translate').forEach((btn) => btn.addEventListener('click', () => switchTab('import')));
   listEl.querySelectorAll('.qa-fix').forEach((btn) =>
     btn.addEventListener('click', () => {
       const fix = qa.issues[Number(btn.dataset.idx)].fix;
@@ -1391,6 +1398,319 @@ function renderQaDashboard(recompute = true) {
 function activateMetaSubtab(name) {
   $$('.subtab').forEach((b) => b.classList.toggle('active', b.dataset.subtab === name));
   $$('.subpanel').forEach((p) => p.classList.toggle('active', p.id === `sub-${name}`));
+}
+
+/* ===========================
+   TAB 6: NHẬP TRUYỆN & DỊCH CARD
+   =========================== */
+
+const translator = new Translator();
+const importState = {
+  dictLoading: null,
+  dicts: [], // { name, kind, size, builtin }
+  plan: null,
+  selected: new Set(),
+  undo: null,
+  chapters: [],
+};
+
+/** Nạp từ điển phiên âm có sẵn + từ điển người dùng đã lưu (một lần). */
+function ensureDictionaries() {
+  if (importState.dictLoading) return importState.dictLoading;
+  importState.dictLoading = (async () => {
+    try {
+      const res = await fetch('/dict/phienam.txt');
+      if (res.ok) {
+        const size = translator.addDictionary('Phiên âm Hán-Việt (có sẵn)', await res.text(), 'phienam');
+        importState.dicts.push({ name: 'Phiên âm Hán-Việt (có sẵn)', kind: 'phienam', size, builtin: true });
+      }
+    } catch {
+      /* offline: vẫn dùng được từ điển người dùng */
+    }
+    for (const d of await listDictionaries()) {
+      const size = translator.addDictionary(d.name, d.text, d.kind);
+      importState.dicts.push({ name: d.name, kind: d.kind, size, builtin: false });
+    }
+    renderDictStatus();
+    return translator;
+  })();
+  return importState.dictLoading;
+}
+
+const DICT_KIND_LABEL = { names: 'Names', vietphrase: 'VietPhrase', phienam: 'Phiên âm' };
+
+function renderDictStatus() {
+  const el = $('#dict-status');
+  if (!el) return;
+  if (!importState.dicts.length) {
+    el.innerHTML = '<span class="hint-text">Đang nạp từ điển…</span>';
+    return;
+  }
+  el.innerHTML = importState.dicts
+    .map(
+      (d) => `<span class="dict-chip" title="${escapeHtml(d.name)}">
+        <span class="pill ${d.kind === 'names' ? 'pill-accent' : d.kind === 'vietphrase' ? 'pill-ok' : ''}">${DICT_KIND_LABEL[d.kind] || d.kind}</span>
+        ${escapeHtml(d.name)} · ${formatNumber(d.size)} mục
+        ${d.builtin ? '' : `<button class="btn-link dict-del" data-name="${escapeHtml(d.name)}" title="Xóa từ điển này">✕</button>`}
+      </span>`
+    )
+    .join('');
+  el.querySelectorAll('.dict-del').forEach((b) =>
+    b.addEventListener('click', async () => {
+      const name = b.dataset.name;
+      translator.removeDictionary(name);
+      importState.dicts = importState.dicts.filter((d) => d.name !== name);
+      await deleteDictionary(name).catch(() => {});
+      renderDictStatus();
+      toast(`Đã xóa từ điển "${name}"`);
+    })
+  );
+}
+
+function renderImportTab() {
+  renderDictStatus();
+  ensureDictionaries();
+}
+
+function truncateMiddle(s, n = 220) {
+  const t = String(s ?? '');
+  return t.length > n ? `${t.slice(0, n)}…` : t;
+}
+
+/** Đoạn trích quanh chữ Hán đầu tiên để xem trước trước/sau. */
+function cjkSnippet(before, after) {
+  const chars = [...before];
+  const i = Math.max(0, chars.findIndex((c) => /[㐀-鿿぀-ヿ]/u.test(c)));
+  const from = Math.max(0, i - 40);
+  return { b: chars.slice(from, from + 200).join(''), a: [...after].slice(from, from + 260).join('') };
+}
+
+function renderTranslatePlan() {
+  const plan = importState.plan;
+  const sumEl = $('#translate-summary');
+  const listEl = $('#translate-list');
+  if (!plan) {
+    sumEl.innerHTML = '';
+    listEl.innerHTML = '';
+    return;
+  }
+  if (!plan.items.length) {
+    sumEl.innerHTML = '<div class="alert alert-ok">✅ Không còn chữ Hán/Kana nào cần dịch ở các mục an toàn.</div>';
+    listEl.innerHTML = '';
+    return;
+  }
+  const sel = importState.selected;
+  sumEl.innerHTML = `
+    <div class="alert alert-ok">
+      Tìm thấy <strong>${plan.items.length}</strong> mục · ${formatNumber(plan.totals.cjkBefore)} ký tự CJK → còn ${formatNumber(plan.totals.cjkAfter)} sau dịch
+      · giữ nguyên ${formatNumber(plan.protectedCount)} tên biến/enum/comment
+      ${plan.skipped.scripts ? ` · bỏ qua ${plan.skipped.scripts} script` : ''}${plan.skipped.dataEntries ? ` · ${plan.skipped.dataEntries} entry [initvar]` : ''}${plan.skipped.comments ? ` · ${plan.skipped.comments} comment` : ''}
+    </div>
+    <div class="toolbar-group" style="margin:8px 0">
+      <button class="btn btn-xs btn-secondary" id="tr-sel-default">Chọn mặc định</button>
+      <button class="btn btn-xs btn-secondary" id="tr-sel-all">Chọn tất cả</button>
+      <button class="btn btn-xs btn-secondary" id="tr-sel-none">Bỏ chọn</button>
+      <button class="btn btn-xs btn-accent" id="tr-apply">✅ Áp dụng ${sel.size} mục đã chọn</button>
+    </div>`;
+  listEl.innerHTML = plan.items
+    .slice(0, 400)
+    .map((it, idx) => {
+      const { b, a } = cjkSnippet(it.before, it.after);
+      return `<div class="result-item tr-item">
+        <label class="result-item-head" style="cursor:pointer">
+          <span><input type="checkbox" class="tr-check" data-idx="${idx}" ${sel.has(it.id) ? 'checked' : ''} />
+            <span class="pill">${escapeHtml(it.group)}</span> <strong>${escapeHtml(truncateMiddle(it.label, 90))}</strong></span>
+          <span class="pill ${it.cjkAfter ? 'pill-warn' : 'pill-ok'}">CJK ${it.cjkBefore} → ${it.cjkAfter}</span>
+        </label>
+        ${it.note ? `<div class="hint-text" style="margin-top:4px">⚠️ ${escapeHtml(it.note)}</div>` : ''}
+        <div class="tr-diff"><div class="tr-before">${escapeHtml(b)}</div><div class="tr-after">${escapeHtml(a)}</div></div>
+      </div>`;
+    })
+    .join('') + (plan.items.length > 400 ? `<div class="empty-muted">Hiển thị 400/${plan.items.length} mục — các mục còn lại vẫn được áp dụng theo lựa chọn mặc định.</div>` : '');
+
+  const setSel = (fn) => {
+    importState.selected = new Set(plan.items.filter(fn).map((i) => i.id));
+    renderTranslatePlan();
+  };
+  $('#tr-sel-default').addEventListener('click', () => setSel((i) => i.defaultOn));
+  $('#tr-sel-all').addEventListener('click', () => setSel(() => true));
+  $('#tr-sel-none').addEventListener('click', () => setSel(() => false));
+  $('#tr-apply').addEventListener('click', () => applyTranslation([...importState.selected]));
+  listEl.querySelectorAll('.tr-check').forEach((c) =>
+    c.addEventListener('change', () => {
+      const id = plan.items[Number(c.dataset.idx)].id;
+      if (c.checked) sel.add(id);
+      else sel.delete(id);
+      $('#tr-apply').textContent = `✅ Áp dụng ${sel.size} mục đã chọn`;
+    })
+  );
+}
+
+async function buildTranslatePlan() {
+  if (!state.card) return null;
+  await ensureDictionaries();
+  if (!translator.ready) {
+    toast('Chưa có từ điển nào — hãy nạp file từ điển .txt', 'err');
+    return null;
+  }
+  const plan = planCardTranslation(state.card, translator, { includeComments: $('#tr-include-comments').checked });
+  importState.plan = plan;
+  importState.selected = new Set(plan.items.filter((i) => i.defaultOn).map((i) => i.id));
+  return plan;
+}
+
+function applyTranslation(ids) {
+  const plan = importState.plan;
+  if (!plan || !ids.length) {
+    toast('Chưa chọn mục nào để dịch.', 'err');
+    return;
+  }
+  importState.undo = deepClone(state.card.data);
+  const n = applyCardTranslation(state.card, plan.items, ids);
+  $('#btn-translate-undo').disabled = false;
+  importState.plan = null;
+  renderTranslatePlan();
+  afterCardMutation(`Đã dịch ${n} mục. Có thể bấm "Hoàn tác" nếu chưa ưng.`);
+  renderPreview();
+  updateHeaderBadges(true);
+}
+
+/* ---------- Nhập truyện ---------- */
+
+function storyOptions() {
+  return {
+    storyTitle: $('#story-title').value.trim(),
+    prefix: $('#story-prefix').value.trim(),
+    mode: $('#story-mode').value,
+    enabled: $('#story-enabled').checked,
+    maxChars: Math.max(500, Number($('#story-maxchars').value) || 6000),
+    translate: $('#story-translate').checked,
+  };
+}
+
+function renderStoryPreview() {
+  const el = $('#story-preview');
+  const chapters = importState.chapters;
+  $('#btn-story-add').disabled = !chapters.length;
+  if (!chapters.length) {
+    el.innerHTML = '';
+    return;
+  }
+  const totalTokens = chapters.reduce((n, c) => n + c.tokens, 0);
+  el.innerHTML = `<div class="alert alert-ok">Tách được <strong>${chapters.length}</strong> phần · ≈ ${formatNumber(totalTokens)} tokens. Bỏ chọn chương không muốn nhập.</div>
+    ${chapters
+      .map(
+        (c, i) => `<label class="trace-row" style="cursor:pointer">
+          <span><input type="checkbox" class="story-check" data-idx="${i}" checked /> <strong>${escapeHtml(truncateMiddle(c.title, 80))}</strong>
+          <span class="hint-text">${escapeHtml(truncateMiddle(c.body.replace(/\s+/g, ' '), 90))}</span></span>
+          <span class="pill">${formatNumber(c.chars)} ký tự · ${formatNumber(c.tokens)}t</span>
+        </label>`
+      )
+      .join('')}`;
+}
+
+function splitStoryInput() {
+  const opts = storyOptions();
+  importState.chapters = splitChapters($('#story-input').value, { maxChars: opts.maxChars });
+  renderStoryPreview();
+  if (!importState.chapters.length) toast('Chưa có nội dung để tách.', 'err');
+}
+
+async function addStoryToWorldbook() {
+  if (!state.card) return;
+  const opts = storyOptions();
+  const picked = [...document.querySelectorAll('.story-check')].filter((c) => c.checked).map((c) => importState.chapters[Number(c.dataset.idx)]);
+  if (!picked.length) {
+    toast('Chưa chọn chương nào.', 'err');
+    return;
+  }
+  let transform = (s) => s;
+  if (opts.translate) {
+    await ensureDictionaries();
+    if (translator.ready) transform = (s) => translator.convert(s).text;
+  }
+  const book = state.card.data.character_book || (state.card.data.character_book = { name: state.card.data.name || 'Worldbook', entries: [] });
+  book.entries = book.entries || [];
+  const created = buildStoryEntries(picked, book.entries, { ...opts, transform });
+  book.entries.push(...created);
+  state.selectedEntryId = created[0]?.id ?? state.selectedEntryId;
+  importState.chapters = [];
+  renderStoryPreview();
+  updateHeaderBadges();
+  afterCardMutation(`Đã thêm ${created.length} entry "${opts.prefix}" vào Worldbook${opts.enabled ? '' : ' (đang tắt)'}.`);
+}
+
+function wireImportTab() {
+  $('#dict-file').addEventListener('change', async (e) => {
+    const kind = $('#dict-kind').value;
+    for (const file of e.target.files) {
+      const text = await file.text();
+      const name = `${file.name}`;
+      const size = translator.addDictionary(name, text, kind);
+      if (!size) {
+        toast(`"${file.name}" không có dòng dạng 中文=nghĩa nào.`, 'err');
+        translator.removeDictionary(name);
+        continue;
+      }
+      importState.dicts = importState.dicts.filter((d) => d.name !== name).concat({ name, kind, size, builtin: false });
+      await saveDictionary({ name, kind, text }).catch(() => toast('Không lưu được vào trình duyệt — từ điển chỉ dùng trong phiên này.', 'err'));
+      toast(`Đã nạp ${formatNumber(size)} mục từ "${file.name}" (${DICT_KIND_LABEL[kind]})`, 'ok');
+    }
+    e.target.value = '';
+    renderDictStatus();
+  });
+  $('#btn-translate-plan').addEventListener('click', async () => {
+    if (await buildTranslatePlan()) renderTranslatePlan();
+  });
+  $('#btn-translate-quick').addEventListener('click', async () => {
+    const plan = await buildTranslatePlan();
+    if (!plan) return;
+    if (!plan.items.length) {
+      renderTranslatePlan();
+      toast('Không còn chữ Hán/Kana nào cần dịch.', 'ok');
+      return;
+    }
+    applyTranslation([...importState.selected]);
+  });
+  $('#btn-translate-undo').addEventListener('click', () => {
+    if (!importState.undo) return;
+    state.card.data = importState.undo;
+    importState.undo = null;
+    $('#btn-translate-undo').disabled = true;
+    afterCardMutation('Đã hoàn tác lần dịch gần nhất.');
+    renderPreview();
+    updateHeaderBadges(true);
+  });
+
+  $('#btn-story-paste').addEventListener('click', async () => {
+    try {
+      const text = await navigator.clipboard.readText();
+      if (!text.trim()) {
+        toast('Clipboard đang trống.', 'err');
+        return;
+      }
+      const box = $('#story-input');
+      box.value = box.value.trim() ? `${box.value.trimEnd()}\n\n${text}` : text;
+      splitStoryInput();
+    } catch {
+      toast('Trình duyệt chặn đọc clipboard — hãy bấm vào ô và Ctrl+V.', 'err');
+    }
+  });
+  $('#story-file').addEventListener('change', async (e) => {
+    const parts = [];
+    for (const file of [...e.target.files].sort((a, b) => a.name.localeCompare(b.name, 'vi', { numeric: true }))) parts.push(await file.text());
+    const box = $('#story-input');
+    box.value = [box.value.trim(), ...parts].filter(Boolean).join('\n\n');
+    e.target.value = '';
+    splitStoryInput();
+  });
+  $('#btn-story-clear').addEventListener('click', () => {
+    $('#story-input').value = '';
+    importState.chapters = [];
+    renderStoryPreview();
+  });
+  $('#btn-story-split').addEventListener('click', splitStoryInput);
+  $('#btn-story-add').addEventListener('click', addStoryToWorldbook);
 }
 
 /* ===========================
@@ -1673,4 +1993,5 @@ function wireEvents() {
 
 // Bootstrap
 wireEvents();
+wireImportTab();
 loadCard(createDemoCard());

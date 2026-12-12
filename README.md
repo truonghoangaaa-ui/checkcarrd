@@ -20,6 +20,15 @@ Công cụ web độc lập (100% chạy phía trình duyệt, không gửi dữ
   - **Giả lập kích hoạt từ khóa** theo tin nhắn mẫu.
 - **Kiểm toán QA 0–7 theo đúng `card/QA.md`** (tab 🛡 QA) và **Xuất ngược file JSON** (tự đồng bộ `extensions.world === character_book.name`).
 
+## Nhập truyện & Dịch card (tab 📥 Nhập · Dịch)
+
+- **Dịch card 1 nút**: chuyển Hán → Việt bằng từ điển kiểu QuickTranslate, ưu tiên **Names → VietPhrase → Phiên âm**, ghép cụm dài nhất. Có sẵn bảng phiên âm Hán-Việt 16.5k chữ (`public/dict/phienam.txt`); nạp thêm VietPhrase/Names `.txt` (dạng `中文=nghĩa`) để dịch theo cụm — từ điển được lưu trong IndexedDB của trình duyệt, không gửi đi đâu.
+  - Giữ nguyên: code EJS `<% %>`, macro `{{ }}`, thẻ/thuộc tính HTML, khối ````html/js/json`, `<script>/<style>`, decorator `@@`, entry `[initvar]`, script TavernHelper, tên biến & enum (Schema + [initvar]) và comment entry (getwi tra theo comment).
+  - Từ khóa entry: **thêm** bản dịch, không xóa từ khóa gốc. Regex `replaceString` và comment chỉ dịch khi bạn chọn.
+  - **Quét & xem trước** từng mục (trước/sau, số ký tự CJK còn lại), chọn mục rồi áp dụng; **Hoàn tác** lần dịch gần nhất.
+  - Chỉ có bảng phiên âm thì kết quả là âm Hán-Việt (hợp với tên riêng, thuật ngữ); muốn câu văn tự nhiên hãy nạp VietPhrase đầy đủ.
+- **Nhập nội dung truyện**: dùng script lấy text chương trên trang đọc truyện như bình thường rồi bấm **📋 Dán từ clipboard** (hoặc mở nhiều file `.txt`, tự sắp theo tên). App tách chương (`第N章`, `Chương N`, `Chapter N`, `Hồi N`… hoặc chia theo độ dài), cho chọn chương, tùy chọn chuyển Hán → Việt, rồi tạo entry Worldbook (mỗi chương 1 entry hoặc gộp 1 entry; mặc định **tắt** để làm tư liệu cho `getwi`). App không tự tải trang web.
+
 ## Kiểm toán QA (theo card/QA.md)
 
 Báo cáo gom theo đúng 8 hạng mục của QA.md, hạng mục sạch ghi `[Hạng mục X] Không phát hiện lỗi.`, mỗi lỗi có **Vị trí / Mô tả / Đề xuất sửa**. Chỉ báo lỗi đã xác nhận; gợi ý không chắc chắn được hạ xuống MINOR.

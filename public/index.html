@@ -39,6 +39,9 @@
         <button class="nav-tab" data-tab="qa" role="tab">
           🛡 QA <span class="pill" id="count-qa">0</span>
         </button>
+        <button class="nav-tab" data-tab="import" role="tab">
+          📥 Nhập · Dịch
+        </button>
       </nav>
 
       <div class="topbar-actions">
@@ -305,6 +308,69 @@
           <div id="qa-summary" class="kpi-row"></div>
           <div id="qa-toolbar" class="qa-toolbar"></div>
           <div id="qa-issue-list" class="stack-list"></div>
+        </div>
+      </section>
+
+      <!-- TAB: Nhập truyện & Dịch card -->
+      <section class="tab-panel" id="tab-import">
+        <div class="qa-container import-container">
+          <div class="card-box">
+            <div class="section-head">
+              <div>
+                <h3>🈯 Dịch card sang tiếng Việt (từ điển)</h3>
+                <p class="hint-text">Chuyển Hán → Việt kiểu QuickTranslate: <strong>Names</strong> → <strong>VietPhrase</strong> → <strong>Phiên âm</strong> (ghép cụm dài nhất). Giữ nguyên code EJS <code>&lt;% %&gt;</code>, macro <code>{{ }}</code>, thẻ HTML, khối <code>```html/js/json</code>, entry <code>[initvar]</code>, script, tên biến/enum và comment entry (getwi tra theo comment). Từ khóa được <em>thêm</em> bản dịch, không xóa gốc.</p>
+              </div>
+            </div>
+            <div class="dict-row">
+              <div id="dict-status" class="dict-status"></div>
+              <div class="toolbar-group">
+                <select id="dict-kind" class="qa-search" title="Loại từ điển">
+                  <option value="vietphrase">VietPhrase (cụm từ)</option>
+                  <option value="names">Names (tên riêng — ưu tiên cao nhất)</option>
+                  <option value="phienam">Phiên âm Hán-Việt (từng chữ)</option>
+                </select>
+                <label class="btn btn-xs btn-secondary file-btn">📂 Nạp từ điển .txt<input type="file" id="dict-file" accept=".txt" multiple hidden /></label>
+              </div>
+            </div>
+            <div class="toolbar-group" style="margin-top:12px; flex-wrap:wrap">
+              <button class="btn btn-accent" id="btn-translate-quick" title="Dịch mọi mục an toàn (mặc định) trong 1 lần — có thể hoàn tác">⚡ Dịch card 1 nút</button>
+              <button class="btn btn-secondary" id="btn-translate-plan">🔎 Quét &amp; xem trước</button>
+              <label class="check-inline"><input type="checkbox" id="tr-include-comments" /> Cho phép dịch comment entry (rủi ro getwi)</label>
+              <button class="btn btn-secondary" id="btn-translate-undo" disabled>↩ Hoàn tác lần dịch</button>
+            </div>
+            <div id="translate-summary" style="margin-top:12px"></div>
+            <div id="translate-list" class="stack-list"></div>
+          </div>
+
+          <div class="card-box" style="margin-top:18px">
+            <div class="section-head">
+              <div>
+                <h3>📖 Nhập nội dung truyện vào card</h3>
+                <p class="hint-text">Dùng script lấy text chương trên trang đọc truyện như bình thường (text được chép vào clipboard), rồi bấm <strong>Dán từ clipboard</strong> — hoặc mở file <code>.txt</code>. App tự tách chương (<code>第N章</code>, <code>Chương N</code>, <code>Chapter N</code>…) và tạo entry Worldbook (mặc định <em>tắt</em> để làm tư liệu cho <code>getwi</code>, không bơm cả truyện vào prompt).</p>
+              </div>
+            </div>
+            <div class="toolbar-group" style="flex-wrap:wrap">
+              <button class="btn btn-secondary btn-sm" id="btn-story-paste">📋 Dán từ clipboard</button>
+              <label class="btn btn-secondary btn-sm file-btn">📂 Mở .txt<input type="file" id="story-file" accept=".txt,text/plain" multiple hidden /></label>
+              <button class="btn btn-secondary btn-sm" id="btn-story-clear">🧹 Xóa</button>
+            </div>
+            <textarea id="story-input" class="code-textarea" rows="8" placeholder="Dán nội dung chương vào đây…" style="margin-top:10px; width:100%"></textarea>
+            <div class="entry-form-grid" style="margin-top:10px">
+              <div class="field-group"><label>Tên truyện (tùy chọn)</label><input type="text" id="story-title" placeholder="VD: Đấu Phá Thương Khung" /></div>
+              <div class="field-group"><label>Tiền tố comment</label><input type="text" id="story-prefix" value="[Nguyên tác]" /></div>
+              <div class="field-group"><label>Cách tạo entry</label>
+                <select id="story-mode"><option value="per_chapter">Mỗi chương 1 entry</option><option value="single">Gộp thành 1 entry</option></select>
+              </div>
+              <div class="field-group"><label>Chia đoạn khi không có tiêu đề chương (ký tự)</label><input type="number" id="story-maxchars" value="6000" min="500" step="500" /></div>
+            </div>
+            <div class="toolbar-group" style="margin-top:10px; flex-wrap:wrap">
+              <label class="check-inline"><input type="checkbox" id="story-enabled" /> Bật entry (mặc định tắt)</label>
+              <label class="check-inline"><input type="checkbox" id="story-translate" checked /> Chuyển Hán → Việt bằng từ điển khi nhập</label>
+              <button class="btn btn-secondary btn-sm" id="btn-story-split">✂️ Tách chương</button>
+              <button class="btn btn-accent btn-sm" id="btn-story-add" disabled>➕ Thêm vào Worldbook</button>
+            </div>
+            <div id="story-preview" class="stack-list" style="margin-top:12px"></div>
+          </div>
         </div>
       </section>
     </main>

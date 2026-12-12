@@ -1464,6 +1464,92 @@ textarea:focus {
   font-weight: 600;
 }
 
+.qa-group-action {
+  padding: 0 12px 10px;
+}
+
+.import-container .card-box {
+  max-width: none;
+}
+
+.dict-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 8px;
+}
+
+.dict-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dict-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--bg-input);
+  font-size: 12px;
+}
+
+.btn-link {
+  background: none;
+  border: 0;
+  color: var(--text-muted);
+  cursor: pointer;
+  padding: 0 2px;
+  font: inherit;
+}
+
+.btn-link:hover {
+  color: var(--err);
+}
+
+.check-inline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12.5px;
+  color: var(--text-muted);
+  cursor: pointer;
+}
+
+.file-btn input[type='file'] {
+  display: none;
+}
+
+.tr-diff {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  margin-top: 8px;
+  font-size: 12.5px;
+}
+
+.tr-before,
+.tr-after {
+  padding: 8px 10px;
+  border-radius: 8px;
+  white-space: pre-wrap;
+  word-break: break-word;
+  max-height: 160px;
+  overflow: auto;
+}
+
+.tr-before {
+  background: var(--err-soft);
+}
+
+.tr-after {
+  background: var(--ok-soft);
+}
+
 .recon-note {
   margin-top: 4px;
   font-size: 11.5px;
