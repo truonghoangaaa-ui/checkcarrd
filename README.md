@@ -20,6 +20,15 @@ Công cụ web độc lập (100% chạy phía trình duyệt, không gửi dữ
   - **Giả lập kích hoạt từ khóa** theo tin nhắn mẫu.
 - **Kiểm toán QA 0–7 theo đúng `card/QA.md`** (tab 🛡 QA) và **Xuất ngược file JSON** (tự đồng bộ `extensions.world === character_book.name`).
 
+## Xuất Card thành ảnh PNG (💾 Xuất ▾ → 🖼)
+
+Biến card đang mở (kể cả card nạp từ `.json`/`.charx`) thành ảnh PNG chuẩn SillyTavern: dữ liệu được nhúng vào chunk `ccv3` (V3, ST đọc ưu tiên) và `chara` (bản V2 cho app cũ) — kéo thả PNG vào ST là nhập đủ card, Worldbook, regex, script.
+
+- Ảnh nền: avatar sẵn có của card, ảnh bất kỳ bạn chọn (PNG/JPG/WebP…), hoặc **ảnh bìa tự tạo** theo tên nhân vật.
+- Kích thước: giữ nguyên PNG gốc (không nén lại) hoặc 400×600 / 512×768 / 768×1152 / 1024×1536, khớp khung kiểu lấp đầy hoặc vừa khung.
+- Xuất lại một PNG card cũ sẽ **thay** metadata cũ chứ không chồng thêm; ảnh không bị đụng tới.
+- Trước khi tải, app tự đọc lại file vừa tạo để xác nhận dữ liệu card nguyên vẹn.
+
 ## Nhập truyện & Dịch card (tab 📥 Nhập · Dịch)
 
 - **Dịch card 1 nút**: chuyển Hán → Việt bằng từ điển kiểu QuickTranslate, ưu tiên **Names → VietPhrase → Phiên âm**, ghép cụm dài nhất. Có sẵn bảng phiên âm Hán-Việt 16.5k chữ (`public/dict/phienam.txt`); nạp thêm VietPhrase/Names `.txt` (dạng `中文=nghĩa`) để dịch theo cụm — từ điển được lưu trong IndexedDB của trình duyệt, không gửi đi đâu.

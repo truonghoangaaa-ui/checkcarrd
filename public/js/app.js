@@ -40,6 +40,8 @@ import { Translator } from './translator.js';
 import { planCardTranslation, applyCardTranslation } from './card-translate.js';
 import { splitChapters, buildStoryEntries } from './story-import.js';
 import { listDictionaries, saveDictionary, deleteDictionary } from './dict-store.js';
+import { embedCardInPng, listCardChunks } from './png-card.js';
+import { prepareCardImage } from './card-image.js';
 import { createDemoCard } from './demo-card.js';
 
 const state = {
@@ -1714,6 +1716,110 @@ function wireImportTab() {
 }
 
 /* ===========================
+   XUẤT CARD THÀNH ẢNH PNG
+   =========================== */
+
+const pngExport = {
+  source: null, // Blob ảnh nền; null = ảnh bìa tự tạo
+  sourceLabel: '',
+  previewUrl: null,
+  result: null, // { bytes, width, height }
+  seq: 0,
+};
+
+async function openPngModal() {
+  if (!state.card) return;
+  pngExport.source = null;
+  pngExport.sourceLabel = 'Ảnh bìa tự tạo (card chưa có ảnh)';
+  if (state.card.avatarUrl) {
+    try {
+      pngExport.source = await (await fetch(state.card.avatarUrl)).blob();
+      pngExport.sourceLabel = 'Ảnh/avatar hiện tại của card';
+    } catch {
+      /* blob URL đã bị thu hồi → dùng ảnh tự tạo */
+    }
+  }
+  $('#png-size').value = pngExport.source ? 'original' : '512x768';
+  $('#png-modal').hidden = false;
+  refreshPngPreview();
+}
+
+function closePngModal() {
+  $('#png-modal').hidden = true;
+}
+
+async function refreshPngPreview() {
+  const seq = ++pngExport.seq;
+  const info = $('#png-info');
+  info.textContent = 'Đang dựng ảnh…';
+  $('#png-download').disabled = true;
+  $('#png-source-label').textContent = pngExport.sourceLabel;
+  try {
+    const d = state.card.data;
+    const img = await prepareCardImage({
+      source: pngExport.source,
+      size: $('#png-size').value,
+      fit: $('#png-fit').value,
+      name: d.nickname || d.name || 'Character',
+      subtitle: d.creator ? `by ${d.creator}` : '',
+    });
+    const bytes = embedCardInPng(img.bytes, exportCardV3Json(state.card), { includeV2: $('#png-include-v2').checked });
+    // tự kiểm: đọc lại đúng như lúc nhập card
+    const check = parsePngCardBuffer(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
+    const okName = check.json?.data?.name === d.name;
+    const okEntries = (check.json?.data?.character_book?.entries || []).length === (d.character_book?.entries || []).length;
+    if (seq !== pngExport.seq) return; // đã có lần dựng mới hơn
+    pngExport.result = { bytes, width: img.width, height: img.height };
+    if (pngExport.previewUrl) URL.revokeObjectURL(pngExport.previewUrl);
+    pngExport.previewUrl = URL.createObjectURL(new Blob([bytes], { type: 'image/png' }));
+    $('#png-preview').src = pngExport.previewUrl;
+    info.innerHTML = `${img.width} × ${img.height}px · ${formatNumber(Math.round(bytes.length / 1024))} KB · chunk: ${listCardChunks(bytes).join(' + ')}${img.reencoded ? '' : ' · giữ nguyên ảnh gốc'}<br>${
+      okName && okEntries ? '✅ Đã đọc lại thử: dữ liệu card nguyên vẹn' : '⚠️ Đọc lại không khớp — hãy báo lỗi'
+    }`;
+    $('#png-download').disabled = false;
+  } catch (err) {
+    if (seq !== pngExport.seq) return;
+    info.textContent = `❌ ${err.message}`;
+  }
+}
+
+function wirePngExport() {
+  $('#btn-export-png').addEventListener('click', openPngModal);
+  $('#png-close').addEventListener('click', closePngModal);
+  $('#png-modal').addEventListener('click', (e) => {
+    if (e.target.id === 'png-modal') closePngModal();
+  });
+  window.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('#png-modal').hidden) closePngModal();
+  });
+  ['#png-size', '#png-fit', '#png-include-v2'].forEach((sel) => $(sel).addEventListener('change', refreshPngPreview));
+  $('#png-image-file').addEventListener('change', (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    pngExport.source = file;
+    pngExport.sourceLabel = `Ảnh đã chọn: ${file.name}`;
+    if ($('#png-set-avatar').checked) {
+      state.card.avatarUrl = URL.createObjectURL(file);
+      renderPreview();
+    }
+    refreshPngPreview();
+  });
+  $('#png-use-generated').addEventListener('click', () => {
+    pngExport.source = null;
+    pngExport.sourceLabel = 'Ảnh bìa tự tạo';
+    if ($('#png-size').value === 'original') $('#png-size').value = '512x768';
+    refreshPngPreview();
+  });
+  $('#png-download').addEventListener('click', () => {
+    if (!pngExport.result) return;
+    const slug = (state.card.data.name || 'card').replace(/[^\p{L}\p{N}_-]+/gu, '_');
+    downloadTextFile(`${slug}.png`, pngExport.result.bytes, 'image/png');
+    toast('Đã xuất Card thành ảnh PNG!', 'ok');
+  });
+}
+
+/* ===========================
    FILE IMPORT & EVENT WIRING
    =========================== */
 
@@ -1994,4 +2100,5 @@ function wireEvents() {
 // Bootstrap
 wireEvents();
 wireImportTab();
+wirePngExport();
 loadCard(createDemoCard());

@@ -55,6 +55,7 @@
         <div class="dropdown">
           <button class="btn btn-secondary btn-sm" id="btn-export-menu">💾 Xuất ▾</button>
           <div class="dropdown-menu" id="export-dropdown">
+            <button id="btn-export-png">🖼 Xuất Card thành ảnh (.png)</button>
             <button id="btn-export-card">Xuất Character Card (CCv3 .json)</button>
             <button id="btn-export-wb">Xuất Worldbook độc lập (.json)</button>
             <button id="btn-load-demo">Nạp lại Card Demo mẫu</button>
@@ -374,6 +375,51 @@
         </div>
       </section>
     </main>
+
+    <!-- Xuất card thành ảnh PNG -->
+    <div class="modal-backdrop" id="png-modal" hidden>
+      <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="png-modal-title">
+        <div class="section-head">
+          <h3 id="png-modal-title">🖼 Xuất Card thành ảnh PNG</h3>
+          <button class="btn btn-icon btn-sm" id="png-close" title="Đóng">✕</button>
+        </div>
+        <div class="png-layout">
+          <div class="png-preview-wrap"><img id="png-preview" alt="Xem trước ảnh card" /></div>
+          <div class="png-controls">
+            <p class="hint-text">Dữ liệu card được nhúng vào ảnh (chunk <code>ccv3</code> + <code>chara</code>) theo chuẩn SillyTavern — kéo thả file PNG này vào ST là nhập được nguyên card, Worldbook, regex, script.</p>
+            <div class="field-group">
+              <label>Ảnh nền</label>
+              <div class="toolbar-group" style="flex-wrap:wrap">
+                <label class="btn btn-xs btn-secondary file-btn">📂 Chọn ảnh…<input type="file" id="png-image-file" accept="image/*" hidden /></label>
+                <button class="btn btn-xs btn-secondary" id="png-use-generated">✨ Ảnh bìa tự tạo</button>
+              </div>
+              <div class="hint-text" id="png-source-label" style="margin-top:4px"></div>
+            </div>
+            <div class="field-group">
+              <label>Kích thước</label>
+              <select id="png-size">
+                <option value="original">Giữ nguyên ảnh gốc (PNG không nén lại)</option>
+                <option value="400x600">400 × 600</option>
+                <option value="512x768">512 × 768 (khuyên dùng)</option>
+                <option value="768x1152">768 × 1152</option>
+                <option value="1024x1536">1024 × 1536</option>
+              </select>
+            </div>
+            <div class="field-group">
+              <label>Cách khớp khung</label>
+              <select id="png-fit">
+                <option value="cover">Lấp đầy (cắt phần thừa)</option>
+                <option value="contain">Vừa khung (viền tối)</option>
+              </select>
+            </div>
+            <label class="check-inline"><input type="checkbox" id="png-include-v2" checked /> Ghi thêm chunk <code>chara</code> (V2) cho app cũ</label>
+            <label class="check-inline"><input type="checkbox" id="png-set-avatar" checked /> Dùng ảnh này làm avatar card trong app</label>
+            <div id="png-info" class="hint-text"></div>
+            <button class="btn btn-accent" id="png-download">⬇ Tải ảnh card (.png)</button>
+          </div>
+        </div>
+      </div>
+    </div>
 
     <!-- Toast -->
     <div id="toast-container" class="toast-container"></div>

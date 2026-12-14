@@ -1464,6 +1464,71 @@ textarea:focus {
   font-weight: 600;
 }
 
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(8, 10, 16, 0.72);
+  backdrop-filter: blur(3px);
+  display: grid;
+  place-items: center;
+  z-index: 150;
+  padding: 16px;
+}
+
+.modal-backdrop[hidden] {
+  display: none;
+}
+
+.modal-card {
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: var(--shadow);
+  padding: 18px 20px;
+  width: min(860px, 100%);
+  max-height: calc(100vh - 32px);
+  overflow: auto;
+}
+
+.png-layout {
+  display: grid;
+  grid-template-columns: minmax(200px, 300px) 1fr;
+  gap: 20px;
+  margin-top: 12px;
+}
+
+.png-preview-wrap {
+  background: repeating-conic-gradient(var(--bg-input) 0 25%, var(--bg-elev) 0 50%) 0 0 / 16px 16px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  min-height: 300px;
+  overflow: hidden;
+}
+
+.png-preview-wrap img {
+  max-width: 100%;
+  max-height: 460px;
+  display: block;
+}
+
+.png-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.png-controls select {
+  width: 100%;
+}
+
+@media (max-width: 720px) {
+  .png-layout {
+    grid-template-columns: 1fr;
+  }
+}
+
 .qa-group-action {
   padding: 0 12px 10px;
 }
