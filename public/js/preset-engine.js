@@ -2,6 +2,7 @@
  * Đọc, kiểm tra và so sánh preset Chat Completion của SillyTavern.
  * Module thuần (không DOM) — dùng chung cho tab Preset, CLI và test.
  */
+import { thScriptEntries } from './th-scripts.js';
 import { estimateTokens, parseSTRegex } from './utils.js';
 import { lintEjsEntry, isEjsContent } from './ejs-lint.js';
 import { checkScriptSyntax, isThirdPartyBundle, measureRegexTime } from './qa-engine.js';
@@ -155,7 +156,8 @@ export function parsePreset(json, name = 'Preset') {
 
   const ext = json.extensions && typeof json.extensions === 'object' ? json.extensions : {};
   const regex = Array.isArray(ext.regex_scripts) ? ext.regex_scripts : [];
-  const scripts = Array.isArray(ext.tavern_helper?.scripts) ? ext.tavern_helper.scripts : [];
+  // script trong thư mục tắt coi như tắt
+  const scripts = thScriptEntries(ext.tavern_helper?.scripts || []).map((e) => (e.active || e.script.enabled === false ? e.script : { ...e.script, enabled: false }));
   const enabled = ordered.filter((o) => o.enabled && !o.missing);
   return {
     name,

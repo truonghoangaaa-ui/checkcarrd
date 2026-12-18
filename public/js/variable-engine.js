@@ -10,6 +10,7 @@
  *    print(), await getwi(title) / getwi(book, title) / getwi(title, data), activewi(), decorators.
  */
 
+import { thScriptList } from './th-scripts.js';
 import {
   deepClone,
   getByPath,
@@ -165,7 +166,7 @@ export function initializeVariablesFromCard(cardState) {
  * card/Hướng dẫn MVU_ZOD.md and the MVU Zod 4 reference.
  */
 export function inspectZodSchemas(cardState) {
-  const scripts = cardState?.data?.extensions?.tavern_helper?.scripts || [];
+  const scripts = thScriptList(cardState?.data?.extensions?.tavern_helper?.scripts || []);
   const tree = parseSchemaFromScripts(scripts);
   const schemaScripts = scripts.filter((s) => /registerMvuSchema|z\.object|z\.record/i.test(s.content || ''));
   const keys = new Set();
@@ -276,7 +277,7 @@ function findArrowBodiesUsingThis(code, masked) {
  */
 export function extractMvuRulePaths(cardState) {
   const entries = cardState?.data?.character_book?.entries || [];
-  const scripts = cardState?.data?.extensions?.tavern_helper?.scripts || [];
+  const scripts = thScriptList(cardState?.data?.extensions?.tavern_helper?.scripts || []);
   const ruleEntries = entries.filter((e) => {
     const c = (e.comment || '').toLowerCase();
     const body = e.content || '';

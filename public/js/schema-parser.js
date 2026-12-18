@@ -505,9 +505,20 @@ function mergeUnion(options) {
  * Analyze all TavernHelper scripts and return the MVU schema tree.
  */
 let SCHEMA_CACHE = { key: null, value: null };
+const scriptsKey = (scripts) => scripts.map((s) => `${s?.id ?? ''}\u0001${s?.content || ''}`).join('\u0002');
+
+/**
+ * Schema lấy được khi CHẠY THỬ script TH (th-runner) — chính xác hơn phân tích tĩnh
+ * (helper tự viết, bảng tra, vòng lặp…). Gắn theo đúng bộ script; script đổi là tự hết hiệu lực.
+ */
+let RUNTIME_SCHEMA = { key: null, value: null };
+export function setRuntimeSchema(scripts, value) {
+  RUNTIME_SCHEMA = value ? { key: scriptsKey(scripts), value } : { key: null, value: null };
+}
 
 export function parseSchemaFromScripts(scripts = []) {
-  const cacheKey = scripts.map((s) => `${s?.id ?? ''}\u0001${s?.content || ''}`).join('\u0002');
+  const cacheKey = scriptsKey(scripts);
+  if (RUNTIME_SCHEMA.key === cacheKey && RUNTIME_SCHEMA.value) return RUNTIME_SCHEMA.value;
   if (SCHEMA_CACHE.key === cacheKey) return SCHEMA_CACHE.value;
   const value = parseSchemaUncached(scripts);
   SCHEMA_CACHE = { key: cacheKey, value };

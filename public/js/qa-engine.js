@@ -13,6 +13,7 @@
  * và được tách khỏi kết luận PASS / CẦN SỬA.
  */
 
+import { thScriptList, thScriptEntries, analyzeThScripts, thScriptsSignature } from './th-scripts.js';
 import { initializeVariablesFromCard, buildFourWayReconciliation } from './variable-engine.js';
 import { lintEjsEntryCached, isEjsContent, extractWorldInfoRefs, extractVarRefs, SPECIAL_DECORATORS, parseDecoratorHeader } from './ejs-lint.js';
 import { resolveSchemaPath } from './schema-parser.js';
@@ -48,7 +49,7 @@ export function runFullQaAudit(cardState, liveStatData) {
   const book = data.character_book || { entries: [] };
   const entries = book.entries || [];
   const regexScripts = data.extensions?.regex_scripts || [];
-  const thScripts = data.extensions?.tavern_helper?.scripts || [];
+  const thScripts = thScriptList(data.extensions?.tavern_helper?.scripts || []);
   const stats = { entries: entries.length, ejsEntries: 0, scripts: thScripts.length, regex: regexScripts.length, getwiCalls: 0, varRefs: 0 };
 
   const seenIssues = new Set();
@@ -417,6 +418,53 @@ export function runFullQaAudit(cardState, liveStatData) {
   for (const err of initRes.errors) {
     const e = err.entryId !== null && err.entryId !== undefined ? entryById.get(String(err.entryId)) : null;
     push(6, 'CRITICAL', 'YAML_PARSE', 'Lỗi parse YAML [initvar]', err.message, { location: e ? entryLoc(e, err.line) : '[INITVAR]', suggestion: 'Sửa cú pháp YAML (thụt lề 2 dấu cách, bọc nháy chuỗi có ký tự đặc biệt).', target: e ? { type: 'entry', id: e.id } : { type: 'variables' } });
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* QA 6b — Tavern Helper: API thật của extension + chạy thử script     */
+  /* ---------------------------------------------------------------- */
+  const thTree = data.extensions?.tavern_helper?.scripts || [];
+  const thPos = (sc) => thScripts.indexOf(sc);
+  for (const fnd of analyzeThScripts(thTree)) {
+    push(6, fnd.severity, fnd.code, fnd.title, fnd.detail, {
+      location: fnd.script ? scriptLoc(fnd.script, thPos(fnd.script), fnd.line) : 'Tavern Helper',
+      suggestion: fnd.suggestion,
+      target: fnd.script ? { type: 'scripts', id: fnd.script.id } : { type: 'scripts' },
+    });
+  }
+  const thEntries = thScriptEntries(thTree);
+  const schemaOwners = thEntries.filter((e) => /registerMvuSchema\s*\(/.test(e.script.content || ''));
+  if (schemaOwners.length && !schemaOwners.some((e) => e.active)) {
+    const e0 = schemaOwners[0];
+    push(6, 'MAJOR', 'TH_SCHEMA_SCRIPT_OFF', `Script đăng ký Schema "${e0.script.name}" đang tắt`, `Script gọi registerMvuSchema nhưng đang tắt${e0.folder ? ` (hoặc nằm trong thư mục "${e0.folder}" đang tắt)` : ''} — MVU sẽ không có schema để validate biến.`, { location: scriptLoc(e0.script, thPos(e0.script)), suggestion: 'Bật script (và thư mục chứa nó) trong Tavern Helper.', target: { type: 'scripts', id: e0.script.id } });
+  }
+  const rt = cardState?.thRuntime;
+  if (rt && rt.signature === thScriptsSignature(thTree)) {
+    const staticSyntax = new Set(issues.filter((i) => i.code === 'SCRIPT_SYNTAX' || i.code === 'TRUNC_SCRIPT').map((i) => i.target?.id));
+    for (const r of rt.scripts || []) {
+      if (!r) continue;
+      const sc = thScripts.find((x) => (x.id ?? null) === r.id) || null;
+      const loc = (line) => (sc ? scriptLoc(sc, thPos(sc), line) : r.name);
+      const target = { type: 'scripts', id: r.id };
+      for (const e of r.errors || []) {
+        if (e.kind === 'sandbox') continue;
+        if (e.kind === 'syntax') {
+          if (!staticSyntax.has(r.id)) push(6, 'CRITICAL', 'TH_RUN_SYNTAX', `Script "${r.name}" lỗi cú pháp khi chạy`, e.message, { location: loc(e.line), suggestion: 'Script lỗi cú pháp sẽ không chạy chút nào trong Tavern Helper.', target });
+        } else if (e.kind === 'undefined') {
+          push(6, 'MAJOR', 'TH_UNDEFINED_GLOBAL', `Script "${r.name}" dùng "${e.ref}" nhưng không có ở đâu`, `${e.message} — Tavern Helper ${rt.version} không cung cấp tên này và script cũng không tự khai báo/import.`, { location: loc(e.line), suggestion: 'Kiểm tra gõ sai tên, thiếu import, hoặc biến do script khác tạo (khi đó dùng initializeGlobal / waitGlobalInitialized).', target });
+        } else if (e.kind === 'network') {
+          push(6, 'INFO', 'TH_RUN_NETWORK', `Script "${r.name}" không tải được thư viện ngoài khi chạy thử`, e.message, { location: loc(e.line), suggestion: 'Kiểm tra mạng / đường dẫn import (jsdelivr…). Trong ST thiếu mạng script cũng sẽ hỏng y như vậy.', target });
+        } else {
+          push(6, 'MINOR', 'TH_RUN_ERROR', `Script "${r.name}" báo lỗi khi chạy thử`, `${e.name || 'Error'}: ${e.message}`, { location: loc(e.line), suggestion: 'Chạy thử dùng chat giả (chỉ có first_mes + [initvar]); nếu lỗi nằm ở đoạn đọc chat/DOM của ST thì có thể chỉ do giả lập — còn lại nên sửa.', target });
+        }
+      }
+    }
+    const sch = rt.schema;
+    if (sch && sch.ok === false) {
+      for (const iss of (sch.issues || []).slice(0, 25)) {
+        push(6, 'CRITICAL', 'ZOD_INITVAR_INVALID', `[initvar] không qua Schema Zod thật: ${iss.path ? `stat_data.${iss.path}` : '(gốc)'}`, `${iss.message}${iss.code ? ` (${iss.code})` : ''} — kết quả chạy schema thật của script "${sch.scriptName}" với dữ liệu [initvar].`, { location: '[INITVAR]', suggestion: 'Sửa giá trị trong [initvar] cho khớp schema (kiểu, enum, min/max), nếu không MVU sẽ báo lỗi hoặc thay bằng giá trị mặc định.', target: { type: 'variables' } });
+      }
+    }
   }
 
   /* ---------------------------------------------------------------- */

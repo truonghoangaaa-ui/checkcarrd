@@ -8,6 +8,7 @@
  */
 
 import { escapeHtml, parseSTRegex } from './utils.js';
+import { TH_API } from './th-api.js';
 
 const VAN_SAC_COLORS = {
   h: '#f59e0b',
@@ -259,11 +260,41 @@ export function renderSafeProseHtml(rawProse, options = {}) {
  * Build interactive iframe srcdoc with comprehensive TavernHelper + MVU + SillyTavern Mock Bridge
  * Supports both StarterUI and in-game MVU-Zod Status HUD widgets!
  */
+let TH_LIBS_INLINE = null;
+/** App gọi sau khi nạp vendor/th-libs.js — iframe preview (sandbox) không tự tải được file của app. */
+export function setThLibsInline(text) {
+  TH_LIBS_INLINE = text || null;
+}
+
 export function buildInteractiveIframeSrcdoc(htmlPayload, statData, bridgeId) {
   const safeJson = JSON.stringify({ stat_data: statData || {} }).replace(/<\//g, '<\\/');
+  // thư viện TH cấp sẵn cho iframe: lodash, jQuery, zod (z), YAML — đúng bản TH dùng
+  const libsUrl = typeof document !== 'undefined' ? new URL('vendor/th-libs.js', document.baseURI).href : 'vendor/th-libs.js';
 
+  const libsTag = TH_LIBS_INLINE ? `<script>${TH_LIBS_INLINE}</script>` : `<script src="${libsUrl}"></script>`;
   const bridgeScript = `
+${libsTag}
 <script>
+(function() {
+  // iframe sandbox (không same-origin) ném SecurityError khi đọc localStorage/sessionStorage —
+  // trong ST thì có. Thay bằng bộ nhớ tạm trong khung để script chạy tiếp như thật.
+  for (const k of ['localStorage', 'sessionStorage']) {
+    try {
+      void window[k].length;
+    } catch {
+      const m = new Map();
+      const store = {
+        get length() { return m.size; },
+        key: (i) => [...m.keys()][i] ?? null,
+        getItem: (key) => (m.has(String(key)) ? m.get(String(key)) : null),
+        setItem: (key, v) => void m.set(String(key), String(v)),
+        removeItem: (key) => void m.delete(String(key)),
+        clear: () => m.clear(),
+      };
+      try { Object.defineProperty(window, k, { value: store, configurable: true }); } catch { /* bỏ qua */ }
+    }
+  }
+})();
 (function() {
   const BRIDGE_ID = ${JSON.stringify(bridgeId)};
   const state = {
@@ -430,6 +461,27 @@ export function buildInteractiveIframeSrcdoc(htmlPayload, statData, bridgeId) {
     eventOn: window.eventOn,
     eventEmit: window.eventEmit
   };
+
+  // Đủ bộ API Tavern Helper ${TH_API.version}: hàm chưa giả lập → stub ghi log thay vì làm vỡ giao diện
+  (function () {
+    var names = ${JSON.stringify(TH_API.globals)};
+    if (!window.tavern_events) window.tavern_events = ${JSON.stringify(TH_API.tavern_events)};
+    if (!window.iframe_events) window.iframe_events = ${JSON.stringify(TH_API.iframe_events)};
+    names.forEach(function (n) {
+      if (typeof window[n] !== 'undefined') { window.TavernHelper[n] = window[n]; return; }
+      window[n] = function () {
+        post('log', { level: 'info', msg: n + '() — Tavern Helper giả lập (không làm gì)' });
+        if (/^is[A-Z]/.test(n)) return false;
+        if (/^get\\w*(Names|Ids|List|Entries|Messages|Regexes)$/.test(n)) return [];
+        return undefined;
+      };
+      window.TavernHelper[n] = window[n];
+    });
+    if (!window.toastr) {
+      var t = function (lv) { return function (m) { post('log', { level: lv === 'error' ? 'error' : 'info', msg: 'toastr.' + lv + ': ' + m }); return { remove: function () {} }; }; };
+      window.toastr = { info: t('info'), success: t('success'), warning: t('warning'), error: t('error'), clear: function () {}, remove: function () {}, options: {} };
+    }
+  })();
 
   function notifyHeight() {
     const h = Math.max(

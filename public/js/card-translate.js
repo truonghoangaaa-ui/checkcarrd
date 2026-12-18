@@ -6,6 +6,7 @@
  *  - Từ khóa (keys): THÊM bản dịch bên cạnh từ khóa gốc thay vì thay thế.
  * Mọi thay đổi được lập thành danh sách mục (plan) để xem trước, chọn, áp dụng và hoàn tác.
  */
+import { thScriptList } from './th-scripts.js';
 import { HAS_CJK_RE, countCjk } from './translator.js';
 import { initializeVariablesFromCard } from './variable-engine.js';
 import { parseSchemaFromScripts } from './schema-parser.js';
@@ -36,7 +37,7 @@ export function collectProtectedTerms(cardState) {
     /* initvar lỗi → bỏ qua */
   }
   try {
-    const schema = parseSchemaFromScripts(data.extensions?.tavern_helper?.scripts || []);
+    const schema = parseSchemaFromScripts(thScriptList(data.extensions?.tavern_helper?.scripts || []));
     const walkSchema = (node, depth = 0) => {
       if (!node || depth > 16) return;
       if (node.kind === 'object') for (const [k, c] of node.children) { add(k); walkSchema(c, depth + 1); }
@@ -133,7 +134,7 @@ export function planCardTranslation(cardState, translator, { includeComments = f
 
   const skipped = {
     dataEntries: (data.character_book?.entries || []).filter((e) => isDataEntry(e) && HAS_CJK_RE.test(e.content || '')).length,
-    scripts: (data.extensions?.tavern_helper?.scripts || []).filter((s) => HAS_CJK_RE.test(s.content || '')).length,
+    scripts: thScriptList(data.extensions?.tavern_helper?.scripts || []).filter((s) => HAS_CJK_RE.test(s.content || '')).length,
     comments: includeComments ? 0 : (data.character_book?.entries || []).filter((e) => HAS_CJK_RE.test(e.comment || '')).length,
   };
   return {

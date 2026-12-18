@@ -33,9 +33,13 @@ import {
   extractRenderBlocks,
   renderSafeProseHtml,
   buildInteractiveIframeSrcdoc,
+  setThLibsInline,
 } from './preview-engine.js';
 import { runFullQaAudit, QA_CATEGORIES, applySafeFixes, formatQaMarkdownReport } from './qa-engine.js';
-import { parseSchemaFromScripts } from './schema-parser.js';
+import { parseSchemaFromScripts, setRuntimeSchema } from './schema-parser.js';
+import { thScriptList, thScriptEntries, thFolders, thScriptsSignature } from './th-scripts.js';
+import { runThRuntime, runtimeSchemaResult, loadThLibs } from './th-runner.js';
+import { TH_API } from './th-api.js';
 import { Translator } from './translator.js';
 import { planCardTranslation, applyCardTranslation } from './card-translate.js';
 import { splitChapters, buildStoryEntries } from './story-import.js';
@@ -114,6 +118,7 @@ function loadCard(rawJson, sourceMeta = {}) {
   renderVariableLab();
   renderMetaWorkspace();
   renderQaDashboard(false);
+  startThRuntime();
 }
 
 function updateHeaderBadges(immediate = false) {
@@ -123,7 +128,7 @@ function updateHeaderBadges(immediate = false) {
   $('#count-entries').textContent = entries.length;
   $('#count-vars').textContent = Object.keys(state.liveStatData || {}).length;
   $('#count-regex').textContent = (d.extensions?.regex_scripts || []).length;
-  $('#count-scripts').textContent = (d.extensions?.tavern_helper?.scripts || []).length;
+  $('#count-scripts').textContent = thScriptList(d.extensions?.tavern_helper?.scripts || []).length;
 
   // QA quét toàn card (~0.5–2s với card lớn) → gom các lần gõ phím liên tiếp lại.
   clearTimeout(qaTimer);
@@ -880,7 +885,7 @@ const RECON_LABEL = {
 
 /** Cây Schema Zod (đọc tĩnh) để kiểm tra đường dẫn JSONPatch; null nếu không chắc chắn. */
 function currentSchemaTree() {
-  const res = parseSchemaFromScripts(state.card?.data?.extensions?.tavern_helper?.scripts || []);
+  const res = parseSchemaFromScripts(thScriptList(state.card?.data?.extensions?.tavern_helper?.scripts || []));
   return res.confident ? res.root : null;
 }
 
@@ -1170,47 +1175,204 @@ function renderMetaWorkspace() {
     `;
   });
 
-  const scripts = d.extensions?.tavern_helper?.scripts || [];
+  renderThScriptsPanel();
+}
+
+/* ===========================
+   TAVERN HELPER — SCRIPT & CHẠY THỬ
+   =========================== */
+
+const fmtKB = (n) => (n >= 1024 ? `${formatNumber(Math.round(n / 1024))} KB` : `${n} B`);
+
+function thStatusHtml() {
+  const card = state.card;
+  if (!card) return '';
+  const tree = card.data.extensions?.tavern_helper?.scripts || [];
+  if (!thScriptList(tree).length) return '';
+  const run = state.thRun;
+  if (run?.running) return `<span class="pill pill-accent">⏳ Đang chạy thử ${run.done}/${run.total} script…</span>`;
+  const rt = card.thRuntime;
+  if (!rt) return '<span class="hint-text">Chưa chạy thử.</span>';
+  if (rt.error) return `<span class="pill pill-err">Không chạy thử được: ${escapeHtml(rt.error)}</span>`;
+  if (rt.signature !== thScriptsSignature(tree)) return '<span class="pill pill-warn">Script đã sửa — bấm "Chạy thử lại" để cập nhật kết quả</span>';
+  const ran = rt.scripts.filter((r) => r && !['off', 'empty', 'mvu-framework'].includes(r.status));
+  const bad = ran.filter((r) => r.status === 'error').length;
+  const stuck = ran.filter((r) => r.status === 'timeout').length;
+  const parts = [`<span class="pill ${bad ? 'pill-err' : 'pill-ok'}">${bad ? `✗ ${bad}/${ran.length} script lỗi khi chạy` : `✓ ${ran.length - stuck} script chạy không lỗi`}</span>`];
+  if (stuck) parts.push(`<span class="pill pill-warn">⌛ ${stuck} script không phản hồi — tải lại trang rồi bấm "Chạy thử lại"</span>`);
+  if (rt.schema) {
+    const keys = rt.schema.tree?.children?.length ?? 0;
+    parts.push(`<span class="pill ${rt.schema.ok === false ? 'pill-err' : 'pill-ok'}">Schema thật từ "${escapeHtml(rt.schema.scriptName)}" · ${keys} nhánh gốc · [initvar] ${rt.schema.ok === false ? `${rt.schema.issues.length} lỗi` : 'hợp lệ'}</span>`);
+  } else if (tree.length && thScriptList(tree).some((s) => /registerMvuSchema/.test(s.content || ''))) {
+    parts.push('<span class="pill pill-warn">Không bắt được schema khi chạy thử — dùng phân tích tĩnh</span>');
+  }
+  return parts.join(' ');
+}
+
+function renderThRunStatus() {
+  const el = $('#th-run-status');
+  if (el) el.innerHTML = thStatusHtml();
+}
+
+const TH_STATUS_LABEL = {
+  ok: ['pill-ok', '✓ chạy OK'],
+  warn: ['pill-warn', '⚠ có cảnh báo'],
+  error: ['pill-err', '✗ lỗi khi chạy'],
+  off: ['', '⏸ tắt'],
+  empty: ['', 'rỗng'],
+  'mvu-framework': ['pill-accent', 'nạp MVU (app giả lập)'],
+  timeout: ['pill-warn', '⌛ không phản hồi'],
+};
+
+function thResultHtml(r) {
+  if (!r || ['off', 'empty', 'mvu-framework'].includes(r.status)) return '';
+  if (r.status === 'timeout') return '<div class="th-err th-err-network">Khung chạy thử không phản hồi (trình duyệt bận hoặc một script lặp vô hạn). Tải lại trang rồi bấm "Chạy thử lại".</div>';
+  const errs = r.errors
+    .map((e) => `<div class="th-err th-err-${e.kind}"><strong>${escapeHtml(e.kind === 'undefined' ? `Thiếu "${e.ref}"` : e.kind === 'network' ? 'Không tải được' : e.kind === 'syntax' ? 'Lỗi cú pháp' : e.name || 'Lỗi')}</strong>${e.line ? ` · dòng ${e.line}` : ''}: ${escapeHtml(e.message)}</div>`)
+    .join('');
+  const list = (label, arr) => (arr.length ? `<div class="th-meta"><span class="qa-meta-lbl">${label}</span><span>${arr.map((x) => `<code>${escapeHtml(x)}</code>`).join(' ')}</span></div>` : '');
+  const sch = r.schemas.map((s) => `<div class="th-meta"><span class="qa-meta-lbl">${escapeHtml(s.via)}</span><span>${s.tree?.kind === 'object' ? `${s.tree.children.length} nhánh gốc` : 'schema'} · [initvar] ${s.ok === false ? `<strong style="color:var(--err)">${s.issues.length} lỗi</strong>: ${escapeHtml(s.issues.slice(0, 3).map((i) => `${i.path || '(gốc)'} — ${i.message}`).join(' · '))}` : 'hợp lệ'}</span></div>`).join('');
+  const calls = Object.entries(r.calls || {})
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 16)
+    .map(([k, n]) => `${k}${n > 1 ? `×${n}` : ''}`);
+  const logs = r.logs.filter((l) => /error|warn/.test(l.level)).slice(0, 8);
+  return `<details class="th-run-details"${r.status === 'error' ? ' open' : ''}><summary>Kết quả chạy thử · ${r.events.length} sự kiện · ${r.errors.length} lỗi</summary>
+    ${errs}${sch}${list('Sự kiện đăng ký', [...new Set(r.events)].slice(0, 24))}${list('Global khởi tạo', r.globals)}${list('Chờ global', r.waits)}${list('API đã gọi', calls)}${list('Import', r.imports)}
+    ${logs.length ? `<div class="th-meta"><span class="qa-meta-lbl">Console</span><span>${logs.map((l) => `<div class="th-log th-log-${escapeHtml(l.level)}">${escapeHtml(l.msg)}</div>`).join('')}</span></div>` : ''}
+  </details>`;
+}
+
+function renderThScriptsPanel() {
+  const d = state.card.data;
+  const tree = d.extensions?.tavern_helper?.scripts || [];
+  const entries = thScriptEntries(tree);
+  const folders = thFolders(tree);
+  const rt = state.card.thRuntime;
+  const fresh = rt && rt.signature === thScriptsSignature(tree);
+  const resultOf = (s) => (fresh ? rt.scripts.find((r) => r && (r.id ?? null) === (s.id ?? null) && r.name === (s.name || '(không tên)')) : null);
+  let lastFolder;
+  const rows = entries
+    .map((e, idx) => {
+      const s = e.script;
+      const head =
+        e.folder !== lastFolder && e.folder
+          ? (() => {
+              const f = folders.find((x) => x.name === e.folder);
+              return `<div class="th-folder"><label class="check-inline"><input type="checkbox" class="th-folder-toggle" data-folder="${escapeHtml(e.folder)}" ${f?.enabled !== false ? 'checked' : ''}/> 📁 <strong>${escapeHtml(e.folder)}</strong></label>${f?.enabled === false ? ' <span class="pill">thư mục tắt — script bên trong không chạy</span>' : ''}</div>`;
+            })()
+          : '';
+      lastFolder = e.folder;
+      const r = resultOf(s);
+      const [cls, label] = r ? TH_STATUS_LABEL[r.status] || ['', r.status] : e.active ? ['', ''] : TH_STATUS_LABEL.off;
+      const btns = (s.button?.buttons || []).filter((b) => b?.name);
+      const size = String(s.content || '').length;
+      return `${head}<div class="result-item th-script ${e.folder ? 'in-folder' : ''} ${e.active ? '' : 'is-off'}">
+        <div class="result-item-head">
+          <label style="display:flex;align-items:center;gap:6px;cursor:pointer;min-width:0">
+            <input type="checkbox" class="th-toggle" data-idx="${idx}" ${s.enabled !== false ? 'checked' : ''} />
+            <strong class="th-name">${escapeHtml(s.name || `Script #${idx + 1}`)}</strong>
+          </label>
+          <span class="toolbar-group">${label ? `<span class="pill ${cls}">${label}</span>` : ''}<span class="pill">${fmtKB(size)}</span></span>
+        </div>
+        ${s.info ? `<div class="hint-text th-info">${escapeHtml(String(s.info).slice(0, 300))}</div>` : ''}
+        ${btns.length ? `<div class="th-buttons">${btns.map((b) => `<span class="pill ${b.visible === false ? '' : 'pill-accent'}" title="${b.visible === false ? 'Nút đang ẩn' : 'Nút hiện trên thanh công cụ'}">🔘 ${escapeHtml(b.name)}</span>`).join('')}</div>` : ''}
+        ${r ? thResultHtml(r) : ''}
+        <details class="th-code-details" data-idx="${idx}"><summary>Xem / sửa code (${fmtKB(size)})</summary></details>
+      </div>`;
+    })
+    .join('');
+
   $('#sub-meta-scripts').innerHTML = `
-    <div class="card-box" style="max-width:980px">
+    <div class="card-box" style="max-width:1080px">
       <div class="section-head">
-        <h3>TavernHelper Scripts (${scripts.length})</h3>
+        <div><h3>Tavern Helper Scripts (${entries.length}${folders.length ? ` · ${folders.length} thư mục` : ''})</h3>
+          <p class="hint-text">Danh mục API theo Tavern Helper ${escapeHtml(TH_API.version)}. App chạy thử từng script đang bật trong khung cách ly (giả lập TH: biến, sự kiện, MVU, zod, lodash, jQuery) để bắt lỗi khi chạy và lấy Schema Zod thật.</p></div>
+        <button class="btn btn-sm btn-accent" id="th-rerun" ${entries.length ? '' : 'disabled'}>▶ Chạy thử lại</button>
       </div>
-      <div class="stack-list">
-        ${
-          scripts.length
-            ? scripts
-                .map(
-                  (s, idx) => `<div class="result-item">
-                    <div class="result-item-head">
-                      <label style="display:flex;align-items:center;gap:6px;cursor:pointer">
-                        <input type="checkbox" class="th-toggle" data-idx="${idx}" ${s.enabled ? 'checked' : ''} />
-                        <span>${escapeHtml(s.name || `Script #${idx + 1}`)}</span>
-                      </label>
-                      <span class="pill">${escapeHtml(s.info || 'JS-Slash-Runner')}</span>
-                    </div>
-                    <textarea class="code-textarea th-code" data-idx="${idx}" rows="12" style="margin-top:8px" spellcheck="false">${escapeHtml(s.content || '')}</textarea>
-                  </div>`
-                )
-                .join('')
-            : '<div class="empty-muted">Card này không chứa TavernHelper script nào.</div>'
-        }
-      </div>
+      <div id="th-run-status" class="toolbar-group" style="flex-wrap:wrap;margin-bottom:10px">${thStatusHtml()}</div>
+      <div class="stack-list">${rows || '<div class="empty-muted">Card này không chứa TavernHelper script nào.</div>'}</div>
     </div>
   `;
 
+  $('#th-rerun')?.addEventListener('click', () => startThRuntime({ force: true }));
   $$('.th-toggle').forEach((el) =>
     el.addEventListener('change', () => {
-      scripts[Number(el.dataset.idx)].enabled = el.checked;
+      entries[Number(el.dataset.idx)].script.enabled = el.checked;
       updateHeaderBadges();
+      renderThRunStatus();
     })
   );
-  $$('.th-code').forEach((el) =>
-    el.addEventListener('input', () => {
-      scripts[Number(el.dataset.idx)].content = el.value;
+  $$('.th-folder-toggle').forEach((el) =>
+    el.addEventListener('change', () => {
+      const f = folders.find((x) => x.name === el.dataset.folder);
+      if (f) f.enabled = el.checked;
       updateHeaderBadges();
+      renderThScriptsPanel();
     })
   );
+  // code lớn (cả MB) chỉ dựng textarea khi mở ra
+  $$('.th-code-details').forEach((el) =>
+    el.addEventListener('toggle', () => {
+      if (!el.open || el.querySelector('textarea')) return;
+      const s = entries[Number(el.dataset.idx)].script;
+      const ta = document.createElement('textarea');
+      ta.className = 'code-textarea th-code';
+      ta.rows = 16;
+      ta.spellcheck = false;
+      ta.style.marginTop = '8px';
+      ta.value = s.content || '';
+      ta.addEventListener('input', () => {
+        s.content = ta.value;
+        updateHeaderBadges();
+        renderThRunStatus();
+      });
+      el.appendChild(ta);
+    })
+  );
+}
+
+let thRunToken = 0;
+
+/** Chạy thử script TH của card hiện tại (tự gọi khi mở card; force = chạy lại dù script chưa đổi). */
+async function startThRuntime({ force = false } = {}) {
+  const card = state.card;
+  if (!card) return;
+  const tree = card.data.extensions?.tavern_helper?.scripts || [];
+  const list = thScriptList(tree);
+  const signature = thScriptsSignature(tree);
+  if (!list.length) {
+    card.thRuntime = null;
+    setRuntimeSchema(list, null);
+    return;
+  }
+  if (!force && card.thRuntime?.signature === signature) return;
+  const token = ++thRunToken;
+  state.thRun = { running: true, done: 0, total: thScriptEntries(tree).length };
+  renderThRunStatus();
+  let report;
+  try {
+    const statData = initializeVariablesFromCard(card).statData;
+    report = await runThRuntime(card, {
+      statData,
+      onProgress: (done, total) => {
+        if (token !== thRunToken) return;
+        state.thRun = { running: true, done, total };
+        renderThRunStatus();
+      },
+    });
+  } catch (err) {
+    report = { version: TH_API.version, scripts: [], schema: null, error: err.message };
+  }
+  if (token !== thRunToken || state.card !== card) return;
+  report.signature = signature;
+  card.thRuntime = report;
+  state.thRun = { running: false };
+  setRuntimeSchema(list, runtimeSchemaResult(report));
+  refreshQa();
+  renderVariableLab();
+  renderThScriptsPanel();
+  if ($('#tab-qa')?.classList.contains('active')) renderQaDashboard(false);
 }
 
 /* ===========================
@@ -2861,3 +3023,10 @@ wireImportTab();
 wirePngExport();
 wirePresetTab();
 loadCard(createDemoCard());
+// thư viện TH (lodash, jQuery, zod, YAML) cho iframe preview — nạp xong thì vẽ lại preview
+loadThLibs()
+  .then((t) => {
+    setThLibsInline(t);
+    renderPreview();
+  })
+  .catch(() => {});
