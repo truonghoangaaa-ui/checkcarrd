@@ -25,7 +25,7 @@ Công cụ web độc lập (100% chạy phía trình duyệt, không gửi dữ
 Nạp một hoặc nhiều preset Chat Completion (`.json`) — chọn nhiều file một lúc, kéo thả, hoặc mở bằng nút Nạp ở đầu trang (app tự nhận ra đó là preset). Preset được lưu trong trình duyệt (IndexedDB) nên lần sau mở app vẫn còn.
 
 - **🛡 Kiểm tra:** thứ tự prompt (`prompt_order` trỏ tới prompt không tồn tại, trùng identifier, prompt mồ côi), marker hệ thống (lịch sử chat, worldbook trước/sau, mô tả nhân vật, persona… bị thiếu hoặc tắt), EJS và macro `{{…}}` chưa đóng, chữ Hán sót, tên trong `sk_groups` không khớp, thông số API ngoài khoảng (temperature, top_p, penalty, max tokens ≥ context, prompt chiếm quá nhiều context), regex lỗi/chậm, script lỗi cú pháp. Kèm danh sách prompt theo đúng thứ tự gửi, đánh dấu prompt nằm sau lịch sử chat.
-- **⚖ So sánh prompt:** đặt các preset cạnh nhau, ghép prompt theo identifier; ● bật ○ tắt, **≠** nội dung khác preset gốc ⭐, **＋** prompt chỉ có ở preset đó. Bấm một dòng để xem diff từng dòng (tô sáng từng từ bị sửa) hoặc xem song song.
+- **⚖ So sánh prompt:** đặt các preset cạnh nhau, ghép prompt theo identifier; ● bật ○ tắt, **≠** nội dung khác preset gốc ⭐, **＋** prompt chỉ có ở preset đó. Màn hình chia đôi: danh sách prompt bên trái (cuộn riêng, bấm hay đổi gì thanh cuộn cũng đứng yên), nội dung bên phải với **Diff 2 cột** (hai preset nằm hai nửa, dòng thẳng hàng, tô sáng từng từ bị sửa), **Diff gộp** hoặc **Toàn văn**. Chọn tự do preset bên trái/phải, ⇄ để đổi bên, ↑/↓ để chuyển prompt, kéo thanh giữa để đổi độ rộng.
 - **⚙ Thông số / 🧩 Regex:** so temperature, context, max tokens, prefill, prompt phụ…; so regex theo tên (find, replace, placement, cờ).
 
 ## Xuất Card thành ảnh PNG (💾 Xuất ▾ → 🖼)
