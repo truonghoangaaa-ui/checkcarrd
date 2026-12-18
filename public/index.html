@@ -42,6 +42,9 @@
         <button class="nav-tab" data-tab="import" role="tab">
           📥 Nhập · Dịch
         </button>
+        <button class="nav-tab" data-tab="preset" role="tab">
+          🎛 Preset
+        </button>
       </nav>
 
       <div class="topbar-actions">
@@ -371,6 +374,24 @@
               <button class="btn btn-accent btn-sm" id="btn-story-add" disabled>➕ Thêm vào Worldbook</button>
             </div>
             <div id="story-preview" class="stack-list" style="margin-top:12px"></div>
+          </div>
+        </div>
+      </section>
+      <!-- TAB: Kiểm tra & so sánh Preset -->
+      <section class="tab-panel" id="tab-preset">
+        <div class="qa-container">
+          <div class="card-box">
+            <div class="section-head">
+              <div>
+                <h3>🎛 Kiểm tra &amp; so sánh Preset (Chat Completion)</h3>
+                <p class="hint-text">Nạp một hoặc nhiều file preset <code>.json</code> của SillyTavern. App kiểm tra thứ tự prompt, marker (lịch sử chat, worldbook…), EJS/macro, thông số API, regex, script — và đặt các preset cạnh nhau để so từng prompt, thông số, regex (diff từng dòng so với preset gốc ⭐). Mọi thứ xử lý trong trình duyệt, không gửi đi đâu.</p>
+              </div>
+              <div class="toolbar-group">
+                <label class="btn btn-accent btn-sm file-btn">📂 Nạp preset…<input type="file" id="preset-file" accept=".json,application/json" multiple hidden /></label>
+                <button class="btn btn-secondary btn-sm" id="preset-clear">🗑 Bỏ tất cả</button>
+              </div>
+            </div>
+            <div id="preset-body"></div>
           </div>
         </div>
       </section>

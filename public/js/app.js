@@ -39,7 +39,8 @@ import { parseSchemaFromScripts } from './schema-parser.js';
 import { Translator } from './translator.js';
 import { planCardTranslation, applyCardTranslation } from './card-translate.js';
 import { splitChapters, buildStoryEntries } from './story-import.js';
-import { listDictionaries, saveDictionary, deleteDictionary } from './dict-store.js';
+import { listDictionaries, saveDictionary, deleteDictionary, listSavedPresets, savePresetFile, deletePresetFile, clearPresetFiles } from './dict-store.js';
+import { parsePreset, checkPreset, isChatCompletionPreset, alignPrompts, compareSettings, compareTexts, compareRegex, diffLines, diffWords, PRESET_CHECK_GROUPS } from './preset-engine.js';
 import { embedCardInPng, listCardChunks } from './png-card.js';
 import { prepareCardImage } from './card-image.js';
 import { createDemoCard } from './demo-card.js';
@@ -92,6 +93,7 @@ function switchTab(tabName) {
   if (tabName === 'meta') renderMetaWorkspace();
   if (tabName === 'qa') renderQaDashboard();
   if (tabName === 'import') renderImportTab();
+  if (tabName === 'preset') ensurePresetsLoaded().then(renderPresetTab);
 }
 
 function loadCard(rawJson, sourceMeta = {}) {
@@ -1820,6 +1822,495 @@ function wirePngExport() {
 }
 
 /* ===========================
+   TAB PRESET — KIỂM TRA & SO SÁNH NHIỀU PRESET
+   =========================== */
+
+const presetUi = {
+  items: [], // { name, size, preset, check, inCompare }
+  baseName: null,
+  activeName: null,
+  view: 'check',
+  sev: 'all',
+  search: '',
+  promptFilter: 'enabled',
+  selectedPrompt: null,
+  onlyDiff: true,
+  cmpSearch: '',
+  selectedRow: null,
+  detailMode: 'diff',
+  diffTarget: null,
+  selectedRegex: null,
+  loaded: false,
+};
+
+const SEV_PILL = { CRITICAL: 'pill-err', MAJOR: 'pill-warn', MINOR: '', INFO: 'pill-accent' };
+const SEV_RANK = { CRITICAL: 0, MAJOR: 1, MINOR: 2, INFO: 3 };
+
+async function ensurePresetsLoaded() {
+  if (presetUi.loaded) return;
+  presetUi.loaded = true;
+  const saved = await listSavedPresets();
+  for (const s of saved) {
+    try {
+      addPresetText(s.name, s.text, { persist: false });
+    } catch {
+      /* file lưu cũ hỏng — bỏ qua */
+    }
+  }
+  renderPresetTab();
+}
+
+function addPresetText(name, text, { persist = true } = {}) {
+  const json = JSON.parse(text);
+  const preset = parsePreset(json, name);
+  const check = checkPreset(preset);
+  const item = { name, size: text.length, preset, check, inCompare: true };
+  const at = presetUi.items.findIndex((x) => x.name === name);
+  if (at >= 0) presetUi.items[at] = item;
+  else presetUi.items.push(item);
+  if (!presetUi.baseName) presetUi.baseName = name;
+  presetUi.activeName = name;
+  if (persist) savePresetFile(name, text).catch(() => toast('Không lưu được preset vào trình duyệt (bộ nhớ đầy?) — vẫn dùng được trong phiên này.', 'warn'));
+  return item;
+}
+
+async function handlePresetFiles(files) {
+  let ok = 0;
+  for (const file of files) {
+    try {
+      addPresetText(file.name.replace(/\.json$/i, ''), await file.text());
+      ok++;
+    } catch (err) {
+      toast(`"${file.name}": ${err.message}`, 'err');
+    }
+  }
+  if (ok) toast(`Đã nạp ${ok} preset.`, 'ok');
+  renderPresetTab();
+}
+
+function removePreset(name) {
+  presetUi.items = presetUi.items.filter((x) => x.name !== name);
+  deletePresetFile(name).catch(() => {});
+  if (presetUi.baseName === name) presetUi.baseName = presetUi.items[0]?.name || null;
+  if (presetUi.activeName === name) presetUi.activeName = presetUi.items[0]?.name || null;
+  renderPresetTab();
+}
+
+const presetItem = (name) => presetUi.items.find((x) => x.name === name) || null;
+
+/** Preset đang tham gia so sánh, preset gốc đứng đầu. */
+function comparedPresets() {
+  const list = presetUi.items.filter((x) => x.inCompare);
+  const bi = list.findIndex((x) => x.name === presetUi.baseName);
+  if (bi > 0) list.unshift(list.splice(bi, 1)[0]);
+  return list;
+}
+
+function renderPresetTab() {
+  const root = $('#preset-body');
+  if (!root) return;
+  if (!presetUi.items.length) {
+    root.innerHTML = `<div class="empty-state">Chưa có preset nào. Bấm <strong>📂 Nạp preset</strong> (chọn được nhiều file một lúc) hoặc kéo thả file preset <code>.json</code> vào đây.<br>Preset được lưu trong trình duyệt, lần sau mở app vẫn còn.</div>`;
+    return;
+  }
+  if (!presetItem(presetUi.activeName)) presetUi.activeName = presetUi.items[0].name;
+  const cards = presetUi.items
+    .map((it) => {
+      const t = it.preset.totals;
+      const c = it.check.counts;
+      const isBase = it.name === presetUi.baseName;
+      return `<div class="preset-card ${it.name === presetUi.activeName ? 'active' : ''} ${isBase ? 'is-base' : ''}" data-act="activate" data-name="${escapeHtml(it.name)}">
+        <div class="preset-card-head">
+          <strong title="${escapeHtml(it.name)}">${isBase ? '⭐ ' : ''}${escapeHtml(it.name)}</strong>
+          <button class="btn btn-icon btn-xs" data-act="remove" data-name="${escapeHtml(it.name)}" title="Bỏ preset này">✕</button>
+        </div>
+        <div class="preset-card-stats">${t.enabled}/${t.inOrder} prompt bật · ≈${formatNumber(t.enabledTokens)} tokens<br>regex ${t.regexOn}/${it.preset.regex.length} · script ${t.scriptsOn}/${it.preset.scripts.length} · ${formatNumber(Math.round(it.size / 1024))} KB</div>
+        <div class="preset-card-foot">
+          <span class="pill ${c.CRITICAL ? 'pill-err' : c.MAJOR ? 'pill-warn' : 'pill-ok'}">${c.CRITICAL || c.MAJOR ? `${c.CRITICAL} CRIT · ${c.MAJOR} MAJOR` : 'PASS'}</span>
+          <span class="pill">${c.MINOR} MINOR</span>
+          <label class="check-inline" title="Đưa vào bảng so sánh"><input type="checkbox" data-act="toggle-compare" data-name="${escapeHtml(it.name)}" ${it.inCompare ? 'checked' : ''}/> So sánh</label>
+          ${isBase ? '' : `<button class="btn btn-xs btn-secondary" data-act="set-base" data-name="${escapeHtml(it.name)}" title="Dùng làm mốc so sánh">⭐ Làm gốc</button>`}
+        </div>
+      </div>`;
+    })
+    .join('');
+  const viewBtn = (v, label) => `<button class="btn btn-sm ${presetUi.view === v ? 'btn-accent' : 'btn-secondary'}" data-act="view" data-view="${v}">${label}</button>`;
+  root.innerHTML = `<div class="preset-cards">${cards}</div>
+    <div class="toolbar-group preset-views">
+      ${viewBtn('check', '🛡 Kiểm tra')}${viewBtn('compare', '⚖ So sánh prompt')}${viewBtn('settings', '⚙ Thông số')}${viewBtn('regex', '🧩 Regex')}
+      <span class="hint-text">${presetUi.view === 'check' ? `Đang xem: <strong>${escapeHtml(presetUi.activeName)}</strong> (bấm thẻ để đổi)` : `So sánh ${comparedPresets().length} preset · mốc ⭐ ${escapeHtml(presetUi.baseName || '')}`}</span>
+    </div>
+    <div id="preset-view"></div>`;
+  const view = { check: renderPresetCheckView, compare: renderPresetCompareView, settings: renderPresetSettingsView, regex: renderPresetRegexView }[presetUi.view];
+  $('#preset-view').innerHTML = view();
+}
+
+/* ---------- Kiểm tra 1 preset ---------- */
+
+function renderPresetCheckView() {
+  const it = presetItem(presetUi.activeName);
+  if (!it) return '';
+  const { preset, check } = it;
+  const s = preset.settings;
+  const kpi = (val, lbl, color = '') => `<div class="kpi-card"><div class="kpi-val" ${color ? `style="color:${color}"` : ''}>${val}</div><div class="kpi-lbl">${lbl}</div></div>`;
+  const q = presetUi.search.trim().toLowerCase();
+  const visible = check.issues
+    .filter((i) => presetUi.sev === 'all' || i.severity === presetUi.sev)
+    .filter((i) => !q || [i.title, i.detail, i.location].some((t) => String(t || '').toLowerCase().includes(q)));
+  const sevBtn = (v, l) => `<button class="btn btn-xs ${presetUi.sev === v ? 'btn-accent' : 'btn-secondary'}" data-act="sev" data-sev="${v}">${l}</button>`;
+  const groups = PRESET_CHECK_GROUPS.map((g) => {
+    const rows = visible.filter((i) => i.group === g.id).sort((a, b) => SEV_RANK[a.severity] - SEV_RANK[b.severity]);
+    const all = check.issues.filter((i) => i.group === g.id);
+    const worst = all.reduce((w, i) => Math.min(w, SEV_RANK[i.severity]), 9);
+    const head = `<div class="qa-group-head"><span class="pill ${worst === 0 ? 'pill-err' : worst === 1 ? 'pill-warn' : all.length ? '' : 'pill-ok'}">${all.length ? all.length : '✓'}</span> <strong>${g.title}</strong></div>`;
+    const body = rows.length
+      ? rows
+          .map(
+            (i) => `<div class="result-item qa-issue sev-${i.severity.toLowerCase()}">
+          <div class="result-item-head">
+            <div class="qa-issue-title"><span class="pill ${SEV_PILL[i.severity]}">${i.severity}</span> <strong>${escapeHtml(i.title)}</strong></div>
+            ${i.promptId && preset.prompts.has(i.promptId) ? `<button class="btn btn-xs btn-secondary" data-act="show-prompt" data-id="${escapeHtml(i.promptId)}">Xem prompt →</button>` : ''}
+          </div>
+          ${i.location ? `<div class="qa-meta"><span class="qa-meta-lbl">Vị trí</span><code>${escapeHtml(i.location)}</code></div>` : ''}
+          <div class="qa-meta"><span class="qa-meta-lbl">Mô tả</span><span>${escapeHtml(i.detail)}</span></div>
+          ${i.suggestion ? `<div class="qa-meta"><span class="qa-meta-lbl">Đề xuất</span><span>${escapeHtml(i.suggestion)}</span></div>` : ''}
+        </div>`
+          )
+          .join('')
+      : `<div class="hint-text" style="padding:4px 0 8px">${all.length ? 'Đã ẩn theo bộ lọc.' : 'Không phát hiện lỗi.'}</div>`;
+    return `<div class="qa-group">${head}<div class="stack-list">${body}</div></div>`;
+  }).join('');
+
+  const chIdx = preset.ordered.find((o) => o.identifier === 'chatHistory')?.index ?? Infinity;
+  const plist = preset.ordered.filter((o) => presetUi.promptFilter === 'all' || (o.enabled && !o.missing));
+  const rows = plist
+    .map((o) => {
+      const pos = o.marker ? 'marker' : o.position === 'depth' ? `depth ${o.depth}` : 'theo thứ tự';
+      return `<tr class="${o.enabled ? '' : 'row-off'} ${o.identifier === presetUi.selectedPrompt ? 'row-sel' : ''} ${o.marker ? 'row-marker' : ''}" data-act="show-prompt" data-id="${escapeHtml(o.identifier)}">
+        <td>${o.index + 1}</td><td>${o.missing ? '⚠' : o.enabled ? '●' : '○'}</td>
+        <td>${escapeHtml(o.name)}${o.index > chIdx && !o.marker ? ' <span class="pill pill-accent">sau lịch sử</span>' : ''}</td>
+        <td>${escapeHtml(o.role)}</td><td>${pos}</td><td class="num">${o.tokens ? formatNumber(o.tokens) : ''}</td></tr>`;
+    })
+    .join('');
+  const sel = preset.ordered.find((o) => o.identifier === presetUi.selectedPrompt) || null;
+  const selPrompt = sel || (presetUi.selectedPrompt && preset.prompts.get(presetUi.selectedPrompt));
+  const detail = selPrompt
+    ? `<div class="card-box preset-detail" id="preset-prompt-detail">
+        <div class="section-head"><div><h3>${escapeHtml(selPrompt.name || presetUi.selectedPrompt)}</h3><p class="hint-text"><code>${escapeHtml(presetUi.selectedPrompt)}</code> · role ${escapeHtml(selPrompt.role || 'system')}${sel ? ` · ${sel.enabled ? 'đang bật' : 'đang tắt'} · ≈${formatNumber(sel.tokens)} tokens` : ' · không nằm trong prompt_order'}</p></div>
+        <button class="btn btn-xs btn-secondary" data-act="copy-prompt">📋 Copy</button></div>
+        <pre class="preset-pre">${escapeHtml(selPrompt.content || (sel?.marker ? '(marker — ST tự điền nội dung)' : '(rỗng)'))}</pre></div>`
+    : '';
+
+  return `<div class="kpi-row">
+      ${kpi(check.passed ? 'PASS' : 'CẦN SỬA', 'Trạng thái', check.passed ? 'var(--ok)' : 'var(--err)')}
+      ${kpi(check.counts.CRITICAL, 'CRITICAL', 'var(--err)')}${kpi(check.counts.MAJOR, 'MAJOR', 'var(--warn)')}${kpi(check.counts.MINOR, 'MINOR', 'var(--text-muted)')}
+      ${kpi(`${preset.totals.enabled}/${preset.totals.inOrder}`, 'Prompt bật / trong thứ tự')}
+      ${kpi(`≈${formatNumber(preset.totals.enabledTokens)}`, `Tokens prompt bật${s.openai_max_context ? ` / ${formatNumber(s.openai_max_context)}` : ''}`)}
+    </div>
+    <div class="qa-toolbar toolbar-group" style="justify-content:space-between;flex-wrap:wrap;margin:12px 0">
+      <div class="toolbar-group">${sevBtn('all', 'Tất cả')}${sevBtn('CRITICAL', 'CRITICAL')}${sevBtn('MAJOR', 'MAJOR')}${sevBtn('MINOR', 'MINOR')}${sevBtn('INFO', 'INFO')}
+        <input type="search" class="qa-search" id="preset-search" placeholder="Lọc lỗi…" value="${escapeHtml(presetUi.search)}" /></div>
+      <button class="btn btn-xs btn-secondary" data-act="copy-report">📋 Copy báo cáo</button>
+    </div>
+    ${groups}
+    <div class="card-box" style="margin-top:18px">
+      <div class="section-head"><div><h3>📜 Prompt theo thứ tự gửi</h3><p class="hint-text">Thứ tự lấy từ <code>prompt_order</code> (character_id ${escapeHtml(String(preset.orderCharacterId ?? '—'))}). Bấm một dòng để xem nội dung.</p></div>
+        <div class="toolbar-group">
+          <button class="btn btn-xs ${presetUi.promptFilter === 'enabled' ? 'btn-accent' : 'btn-secondary'}" data-act="pfilter" data-v="enabled">Chỉ prompt bật</button>
+          <button class="btn btn-xs ${presetUi.promptFilter === 'all' ? 'btn-accent' : 'btn-secondary'}" data-act="pfilter" data-v="all">Tất cả</button>
+        </div></div>
+      <div class="preset-table-wrap"><table class="preset-table"><thead><tr><th>#</th><th></th><th>Tên prompt</th><th>Role</th><th>Vị trí</th><th class="num">Tokens</th></tr></thead><tbody>${rows}</tbody></table></div>
+    </div>${detail}`;
+}
+
+function formatPresetReport(it) {
+  const { check, preset } = it;
+  const lines = [`# Báo cáo kiểm tra preset: ${it.name}`, '', `- Trạng thái: **${check.passed ? 'PASS' : 'CẦN SỬA'}** — ${check.counts.CRITICAL} CRITICAL · ${check.counts.MAJOR} MAJOR · ${check.counts.MINOR} MINOR`, `- Prompt bật: ${preset.totals.enabled}/${preset.totals.inOrder} · ≈${preset.totals.enabledTokens} tokens · regex bật ${preset.totals.regexOn} · script bật ${preset.totals.scriptsOn}`, ''];
+  for (const g of PRESET_CHECK_GROUPS) {
+    const rows = check.issues.filter((i) => i.group === g.id);
+    lines.push(`## ${g.title}`, '');
+    if (!rows.length) lines.push('Không phát hiện lỗi.', '');
+    rows.forEach((i) => lines.push(`- **[${i.severity}]** ${i.title}${i.location ? ` — \`${i.location}\`` : ''}`, `  - ${i.detail}`));
+    if (rows.length) lines.push('');
+  }
+  return lines.join('\n');
+}
+
+/* ---------- So sánh prompt ---------- */
+
+function renderPresetCompareView() {
+  const list = comparedPresets();
+  if (list.length < 2) return `<div class="empty-state">Cần ít nhất <strong>2 preset</strong> được tick "So sánh" để đối chiếu.</div>`;
+  const cmp = alignPrompts(list.map((x) => x.preset), 0);
+  const q = presetUi.cmpSearch.trim().toLowerCase();
+  const rows = cmp.filter((r) => (!presetUi.onlyDiff || r.differs) && (!q || `${r.name} ${r.identifier}`.toLowerCase().includes(q)));
+  const differs = cmp.filter((r) => r.differs).length;
+  const head = list.map((x, i) => `<th title="${escapeHtml(x.name)}">${i === 0 ? '⭐ ' : ''}${escapeHtml(x.name)}</th>`).join('');
+  const body = rows
+    .map((r) => {
+      const cells = r.cells
+        .map((c, i) => {
+          if (!c) return '<td class="pc pc-absent">—</td>';
+          const changed = i > 0 && r.cells[0] && !c.same;
+          const onlyHere = i > 0 && !r.cells[0];
+          return `<td class="pc ${c.enabled ? 'pc-on' : 'pc-off'} ${changed ? 'pc-changed' : ''} ${onlyHere ? 'pc-new' : ''}" title="${c.enabled ? 'Bật' : c.orphan ? 'Không có trong thứ tự' : 'Tắt'}${changed ? ' · nội dung khác gốc' : ''}${onlyHere ? ' · không có ở gốc' : ''}">${c.enabled ? '●' : '○'} <span class="pc-tok">${formatNumber(c.tokens)}</span>${changed ? ' <b>≠</b>' : ''}${onlyHere ? ' <b>＋</b>' : ''}</td>`;
+        })
+        .join('');
+      return `<tr class="${r.key === presetUi.selectedRow ? 'row-sel' : ''} ${r.marker ? 'row-marker' : ''}" data-act="select-row" data-key="${escapeHtml(r.key)}"><td class="pc-name" title="${escapeHtml(r.identifier)}">${escapeHtml(r.name)}</td>${cells}</tr>`;
+    })
+    .join('');
+  const tokRow = list.map((x) => `<td class="pc num"><strong>≈${formatNumber(x.preset.totals.enabledTokens)}</strong></td>`).join('');
+  const sel = cmp.find((r) => r.key === presetUi.selectedRow);
+  return `<div class="qa-toolbar toolbar-group" style="justify-content:space-between;flex-wrap:wrap;margin:12px 0">
+      <div class="toolbar-group">
+        <label class="check-inline"><input type="checkbox" data-act="only-diff" ${presetUi.onlyDiff ? 'checked' : ''}/> Chỉ hiện prompt khác nhau</label>
+        <input type="search" class="qa-search" id="preset-cmp-search" placeholder="Tìm prompt…" value="${escapeHtml(presetUi.cmpSearch)}" />
+      </div>
+      <span class="hint-text"><strong>${differs}</strong>/${cmp.length} prompt khác nhau · ● bật ○ tắt — không có · <b>≠</b> nội dung khác gốc · <b>＋</b> chỉ có ở preset này</span>
+    </div>
+    <div class="preset-table-wrap tall"><table class="preset-table cmp"><thead><tr><th>Prompt</th>${head}</tr></thead>
+      <tbody><tr class="row-total"><td><strong>Tổng tokens prompt bật</strong></td>${tokRow}</tr>${body || `<tr><td colspan="${list.length + 1}" class="hint-text">Không có prompt nào khớp bộ lọc.</td></tr>`}</tbody></table></div>
+    ${sel ? renderCompareDetail(sel, list) : '<p class="hint-text">Bấm một dòng để xem nội dung / diff từng dòng.</p>'}`;
+}
+
+function renderDiffHtml(a, b) {
+  const ops = diffLines(a, b);
+  const out = [];
+  let adds = 0;
+  let dels = 0;
+  const line = (type, inner) => `<div class="dl${type ? ` dl-${type}` : ''}"><span class="dl-sign">${type === 'add' ? '+' : type === 'del' ? '−' : ' '}</span>${inner || '&nbsp;'}</div>`;
+  const words = (parts, tag) => parts.map((p) => (p.changed ? `<${tag} class="dw">${escapeHtml(p.text)}</${tag}>` : escapeHtml(p.text))).join('');
+  let i = 0;
+  while (i < ops.length) {
+    if (ops[i].type !== 'same') {
+      // gom một cụm xóa + thêm liền nhau, ghép cặp từng dòng để tô theo từ
+      const delRun = [];
+      const addRun = [];
+      while (i < ops.length && ops[i].type === 'del') delRun.push(ops[i++].text);
+      while (i < ops.length && ops[i].type === 'add') addRun.push(ops[i++].text);
+      dels += delRun.length;
+      adds += addRun.length;
+      const pairs = Math.min(delRun.length, addRun.length);
+      const wd = [];
+      for (let k = 0; k < pairs; k++) wd.push(diffWords(delRun[k], addRun[k]));
+      delRun.forEach((t, k) => out.push(line('del', wd[k] ? words(wd[k].a, 'del') : escapeHtml(t))));
+      addRun.forEach((t, k) => out.push(line('add', wd[k] ? words(wd[k].b, 'ins') : escapeHtml(t))));
+      continue;
+    }
+    let j = i;
+    while (j < ops.length && ops[j].type === 'same') j++;
+    const run = ops.slice(i, j);
+    const keepHead = i === 0 ? 0 : 3;
+    const keepTail = j === ops.length ? 0 : 3;
+    if (run.length > keepHead + keepTail + 2) {
+      run.slice(0, keepHead).forEach((o) => out.push(line('', escapeHtml(o.text))));
+      out.push(`<div class="dl dl-skip">… ${run.length - keepHead - keepTail} dòng giống nhau …</div>`);
+      run.slice(run.length - keepTail).forEach((o) => out.push(line('', escapeHtml(o.text))));
+    } else run.forEach((o) => out.push(line('', escapeHtml(o.text))));
+    i = j;
+  }
+  return { html: out.join(''), adds, dels };
+}
+
+function renderCompareDetail(row, list) {
+  const present = row.cells.map((c, i) => ({ c, i })).filter(({ c }) => c);
+  const others = present.filter(({ i }) => i > 0);
+  if (presetUi.diffTarget === null || !row.cells[presetUi.diffTarget] || presetUi.diffTarget === 0) {
+    presetUi.diffTarget = (others.find(({ c }) => !c.same) || others[0] || { i: null }).i;
+  }
+  const modeBtn = (m, l) => `<button class="btn btn-xs ${presetUi.detailMode === m ? 'btn-accent' : 'btn-secondary'}" data-act="detail-mode" data-mode="${m}">${l}</button>`;
+  let content = '';
+  if (presetUi.detailMode === 'side') {
+    content = `<div class="preset-side" style="grid-template-columns:repeat(${row.cells.length}, minmax(260px, 1fr))">${row.cells
+      .map((c, i) => `<div><div class="preset-side-head">${i === 0 ? '⭐ ' : ''}${escapeHtml(list[i].name)} ${c ? `· ${c.enabled ? 'bật' : 'tắt'} · ≈${formatNumber(c.tokens)}` : ''}</div><pre class="preset-pre">${c ? escapeHtml(c.content || '(rỗng)') : '— không có —'}</pre></div>`)
+      .join('')}</div>`;
+  } else if (!row.cells[0]) {
+    content = `<p class="hint-text">Preset gốc không có prompt này — chuyển sang "Xem song song" để đọc nội dung.</p>`;
+  } else if (presetUi.diffTarget === null) {
+    content = `<p class="hint-text">Chỉ preset gốc có prompt này.</p>`;
+  } else {
+    const t = row.cells[presetUi.diffTarget];
+    const d = renderDiffHtml(row.cells[0].content, t.content);
+    const opts = others.map(({ i }) => `<option value="${i}" ${i === presetUi.diffTarget ? 'selected' : ''}>${escapeHtml(list[i].name)}${row.cells[i].same ? ' (giống gốc)' : ''}</option>`).join('');
+    content = `<div class="toolbar-group" style="margin-bottom:8px"><span class="hint-text">So với:</span><select id="preset-diff-target" class="qa-search">${opts}</select>
+        <span class="pill pill-err">−${d.dels}</span><span class="pill pill-ok">+${d.adds}</span>
+        ${row.cells[0].enabled !== t.enabled ? `<span class="pill pill-warn">bật/tắt khác: gốc ${row.cells[0].enabled ? 'bật' : 'tắt'} → ${t.enabled ? 'bật' : 'tắt'}</span>` : ''}</div>
+      ${t.same ? '<p class="hint-text">Nội dung giống hệt preset gốc.</p>' : `<div class="preset-diff">${d.html}</div>`}`;
+  }
+  return `<div class="card-box preset-detail" id="preset-cmp-detail">
+    <div class="section-head"><div><h3>${escapeHtml(row.name)}</h3><p class="hint-text"><code>${escapeHtml(row.identifier)}</code></p></div>
+      <div class="toolbar-group">${modeBtn('diff', '± Diff với gốc')}${modeBtn('side', '▥ Xem song song')}</div></div>
+    ${content}</div>`;
+}
+
+/* ---------- Thông số ---------- */
+
+function renderPresetSettingsView() {
+  const list = comparedPresets();
+  if (!list.length) return `<div class="empty-state">Tick "So sánh" ở ít nhất một preset.</div>`;
+  const presets = list.map((x) => x.preset);
+  const head = list.map((x, i) => `<th title="${escapeHtml(x.name)}">${i === 0 && list.length > 1 ? '⭐ ' : ''}${escapeHtml(x.name)}</th>`).join('');
+  const fmt = (v) => (v === undefined ? '<span class="hint-text">—</span>' : escapeHtml(typeof v === 'object' ? JSON.stringify(v) : String(v)));
+  const overview = [
+    ['Prompt bật / trong thứ tự', (p) => `${p.totals.enabled}/${p.totals.inOrder}`],
+    ['Tokens prompt bật', (p) => `≈${formatNumber(p.totals.enabledTokens)}`],
+    ['Prompt chèn theo depth', (p) => p.totals.depthInjected],
+    ['Regex bật / tổng', (p) => `${p.totals.regexOn}/${p.regex.length}`],
+    ['Script Tavern Helper bật / tổng', (p) => `${p.totals.scriptsOn}/${p.scripts.length}`],
+    ['Extensions', (p) => p.extensionKeys.join(', ') || '—'],
+  ]
+    .map(([label, fn]) => {
+      const vals = presets.map(fn);
+      return `<tr class="${new Set(vals.map(String)).size > 1 ? 'row-diff' : ''}"><td>${label}</td>${vals.map((v) => `<td>${escapeHtml(String(v))}</td>`).join('')}</tr>`;
+    })
+    .join('');
+  const settings = compareSettings(presets)
+    .map((r) => `<tr class="${r.differs ? 'row-diff' : ''}"><td>${escapeHtml(r.label)} <code class="hint-text">${r.key}</code></td>${r.values.map((v) => `<td>${fmt(v)}</td>`).join('')}</tr>`)
+    .join('');
+  const texts = compareTexts(presets)
+    .map((r) => `<tr class="${r.differs ? 'row-diff' : ''}"><td>${escapeHtml(r.label)}</td>${r.values.map((v) => `<td><div class="preset-cell-text" title="${escapeHtml(v || '')}">${v ? escapeHtml(v.length > 240 ? `${v.slice(0, 240)}…` : v) : '<span class="hint-text">—</span>'}</div></td>`).join('')}</tr>`)
+    .join('');
+  return `<p class="hint-text" style="margin:12px 0">Dòng tô màu = các preset có giá trị khác nhau.</p>
+    <div class="preset-table-wrap"><table class="preset-table cmp"><thead><tr><th>Tổng quan</th>${head}</tr></thead><tbody>${overview}</tbody></table></div>
+    <div class="preset-table-wrap" style="margin-top:14px"><table class="preset-table cmp"><thead><tr><th>Thông số API</th>${head}</tr></thead><tbody>${settings}</tbody></table></div>
+    ${texts ? `<div class="preset-table-wrap" style="margin-top:14px"><table class="preset-table cmp"><thead><tr><th>Prompt phụ / định dạng</th>${head}</tr></thead><tbody>${texts}</tbody></table></div>` : ''}`;
+}
+
+/* ---------- Regex ---------- */
+
+function renderPresetRegexView() {
+  const list = comparedPresets();
+  if (!list.length) return `<div class="empty-state">Tick "So sánh" ở ít nhất một preset.</div>`;
+  const rows = compareRegex(list.map((x) => x.preset));
+  if (!rows.length) return `<div class="empty-state">Các preset này không có regex nào.</div>`;
+  const head = list.map((x, i) => `<th title="${escapeHtml(x.name)}">${i === 0 && list.length > 1 ? '⭐ ' : ''}${escapeHtml(x.name)}</th>`).join('');
+  const body = rows
+    .map((r) => {
+      const cells = r.cells
+        .map((c, i) => {
+          if (!c) return '<td class="pc pc-absent">—</td>';
+          const changed = i > 0 && r.cells[0] && c.sig !== r.cells[0].sig;
+          return `<td class="pc ${c.enabled ? 'pc-on' : 'pc-off'} ${changed ? 'pc-changed' : ''}">${c.enabled ? '●' : '○'}${changed ? ' <b>≠</b>' : ''}</td>`;
+        })
+        .join('');
+      return `<tr class="${r.name === presetUi.selectedRegex ? 'row-sel' : ''} ${r.differs ? 'row-diff' : ''}" data-act="select-regex" data-name="${escapeHtml(r.name)}"><td class="pc-name">${escapeHtml(r.name)}</td>${cells}</tr>`;
+    })
+    .join('');
+  const sel = rows.find((r) => r.name === presetUi.selectedRegex);
+  const detail = sel
+    ? `<div class="card-box preset-detail"><div class="section-head"><h3>${escapeHtml(sel.name)}</h3></div>
+      <div class="preset-side" style="grid-template-columns:repeat(${sel.cells.length}, minmax(260px, 1fr))">${sel.cells
+        .map((c, i) => `<div><div class="preset-side-head">${escapeHtml(list[i].name)}${c ? ` · ${c.enabled ? 'bật' : 'tắt'}` : ''}</div>${c ? `<div class="hint-text">Find</div><pre class="preset-pre short">${escapeHtml(c.findRegex || '')}</pre><div class="hint-text">Replace (${formatNumber(c.replaceString.length)} ký tự)</div><pre class="preset-pre short">${escapeHtml(c.replaceString.slice(0, 4000))}${c.replaceString.length > 4000 ? '\n…' : ''}</pre>` : '<pre class="preset-pre short">— không có —</pre>'}</div>`)
+        .join('')}</div></div>`
+    : '<p class="hint-text">Bấm một regex để xem Find / Replace của từng preset.</p>';
+  return `<p class="hint-text" style="margin:12px 0">Ghép theo tên regex. ● bật ○ tắt — không có · <b>≠</b> khác gốc (find, replace, placement hoặc cờ).</p>
+    <div class="preset-table-wrap tall"><table class="preset-table cmp"><thead><tr><th>Regex</th>${head}</tr></thead><tbody>${body}</tbody></table></div>${detail}`;
+}
+
+/* ---------- Sự kiện ---------- */
+
+function wirePresetTab() {
+  const tab = $('#tab-preset');
+  $('#preset-file').addEventListener('change', (e) => {
+    const files = [...e.target.files];
+    e.target.value = '';
+    handlePresetFiles(files);
+  });
+  $('#preset-clear').addEventListener('click', async () => {
+    if (!presetUi.items.length || !confirm('Bỏ tất cả preset đã nạp (xóa khỏi bộ nhớ trình duyệt)?')) return;
+    presetUi.items = [];
+    presetUi.baseName = null;
+    presetUi.activeName = null;
+    await clearPresetFiles().catch(() => {});
+    renderPresetTab();
+  });
+  tab.addEventListener('click', (e) => {
+    const el = e.target.closest('[data-act]');
+    if (!el || !tab.contains(el)) return;
+    const act = el.dataset.act;
+    const name = el.dataset.name;
+    if (act === 'remove') {
+      e.stopPropagation();
+      removePreset(name);
+    } else if (act === 'set-base') {
+      e.stopPropagation();
+      presetUi.baseName = name;
+      presetUi.diffTarget = null;
+      renderPresetTab();
+    } else if (act === 'toggle-compare') {
+      e.stopPropagation();
+      const it = presetItem(name);
+      if (it) it.inCompare = el.checked;
+      presetUi.diffTarget = null;
+      renderPresetTab();
+    } else if (act === 'activate') {
+      if (e.target.closest('input, button, label')) return;
+      presetUi.activeName = name;
+      presetUi.selectedPrompt = null;
+      if (presetUi.view !== 'check') presetUi.view = 'check';
+      renderPresetTab();
+    } else if (act === 'view') {
+      presetUi.view = el.dataset.view;
+      renderPresetTab();
+    } else if (act === 'sev') {
+      presetUi.sev = el.dataset.sev;
+      renderPresetTab();
+    } else if (act === 'pfilter') {
+      presetUi.promptFilter = el.dataset.v;
+      renderPresetTab();
+    } else if (act === 'show-prompt') {
+      presetUi.selectedPrompt = el.dataset.id;
+      const it = presetItem(presetUi.activeName);
+      const o = it?.preset.ordered.find((x) => x.identifier === el.dataset.id);
+      if (o && !o.enabled) presetUi.promptFilter = 'all';
+      renderPresetTab();
+      $('#preset-prompt-detail')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    } else if (act === 'copy-prompt') {
+      const it = presetItem(presetUi.activeName);
+      const p = it?.preset.prompts.get(presetUi.selectedPrompt);
+      navigator.clipboard.writeText(p?.content || '').then(() => toast('Đã copy nội dung prompt.', 'ok'));
+    } else if (act === 'copy-report') {
+      const it = presetItem(presetUi.activeName);
+      if (it) navigator.clipboard.writeText(formatPresetReport(it)).then(() => toast('Đã copy báo cáo kiểm tra preset.', 'ok'));
+    } else if (act === 'select-row') {
+      presetUi.selectedRow = el.dataset.key === presetUi.selectedRow ? null : el.dataset.key;
+      presetUi.diffTarget = null;
+      renderPresetTab();
+      $('#preset-cmp-detail')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    } else if (act === 'detail-mode') {
+      presetUi.detailMode = el.dataset.mode;
+      renderPresetTab();
+    } else if (act === 'select-regex') {
+      presetUi.selectedRegex = el.dataset.name === presetUi.selectedRegex ? null : el.dataset.name;
+      renderPresetTab();
+    }
+  });
+  tab.addEventListener('change', (e) => {
+    if (e.target.dataset.act === 'only-diff') {
+      presetUi.onlyDiff = e.target.checked;
+      renderPresetTab();
+    } else if (e.target.id === 'preset-diff-target') {
+      presetUi.diffTarget = Number(e.target.value);
+      renderPresetTab();
+    }
+  });
+  let searchTimer = null;
+  tab.addEventListener('input', (e) => {
+    const id = e.target.id;
+    if (id !== 'preset-search' && id !== 'preset-cmp-search') return;
+    if (id === 'preset-search') presetUi.search = e.target.value;
+    else presetUi.cmpSearch = e.target.value;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => {
+      renderPresetTab();
+      const box = $(`#${id}`);
+      box.focus();
+      box.setSelectionRange(box.value.length, box.value.length);
+    }, 200);
+  });
+}
+
+/* ===========================
    FILE IMPORT & EVENT WIRING
    =========================== */
 
@@ -1830,6 +2321,14 @@ async function handleFileUpload(file) {
     if (lower.endsWith('.json')) {
       const text = await file.text();
       const json = JSON.parse(text);
+      if (isChatCompletionPreset(json)) {
+        await ensurePresetsLoaded();
+        addPresetText(file.name.replace(/\.json$/i, ''), text);
+        presetUi.view = 'check';
+        switchTab('preset');
+        toast(`Đây là preset — đã mở "${file.name}" ở tab Preset.`, 'ok');
+        return;
+      }
       loadCard(json, { filename: file.name });
       toast(`Đã nạp "${file.name}" thành công!`, 'ok');
     } else if (lower.endsWith('.png')) {
@@ -1893,8 +2392,13 @@ function wireEvents() {
   window.addEventListener('drop', (e) => {
     e.preventDefault();
     $('#drop-overlay').classList.remove('visible');
-    const file = e.dataTransfer?.files?.[0];
-    if (file) handleFileUpload(file);
+    const files = [...(e.dataTransfer?.files || [])];
+    if (files.length > 1 || (files.length && $('#tab-preset').classList.contains('active'))) {
+      ensurePresetsLoaded().then(() => handlePresetFiles(files.filter((f) => /\.json$/i.test(f.name))));
+      switchTab('preset');
+      return;
+    }
+    if (files[0]) handleFileUpload(files[0]);
   });
 
   $('#btn-quick-test-vars').addEventListener('click', async () => {
@@ -2101,4 +2605,5 @@ function wireEvents() {
 wireEvents();
 wireImportTab();
 wirePngExport();
+wirePresetTab();
 loadCard(createDemoCard());

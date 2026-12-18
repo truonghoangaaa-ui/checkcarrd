@@ -617,7 +617,7 @@ function stripHtmlCode(html) {
     .replace(/<[^>]+>/g, ' ');
 }
 
-function isThirdPartyBundle(code) {
+export function isThirdPartyBundle(code) {
   const s = String(code || '').trim();
   if (!s) return true;
   if (/^import\s+['"][^'"]+['"];?$/.test(s) || /^import\s+[^;]+from\s+['"]https?:[^'"]+['"];?$/.test(s)) return true;
@@ -628,7 +628,7 @@ function isThirdPartyBundle(code) {
   return false;
 }
 
-function checkScriptSyntax(code) {
+export function checkScriptSyntax(code) {
   // ES module syntax is not valid inside a Function body — neutralise import/export first
   let src = String(code)
     .replace(/^\s*import\s+[\s\S]*?\s+from\s+['"][^'"]+['"]\s*;?/gm, (m) => m.replace(/[^\n]/g, ' '))
@@ -786,7 +786,7 @@ function nearestEnum(value, vals) {
   return vals.find((v) => fuzzyKey(v) === fz) || null;
 }
 
-function measureRegexTime(re) {
+export function measureRegexTime(re) {
   const samples = ['a'.repeat(3000) + '!', `<${'x'.repeat(1500)}`, `${'ab '.repeat(800)}<UpdateVariable>`, ' '.repeat(2000) + '\n'.repeat(200)];
   let worst = 0;
   for (const sample of samples) {

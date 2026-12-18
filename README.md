@@ -20,6 +20,14 @@ Công cụ web độc lập (100% chạy phía trình duyệt, không gửi dữ
   - **Giả lập kích hoạt từ khóa** theo tin nhắn mẫu.
 - **Kiểm toán QA 0–7 theo đúng `card/QA.md`** (tab 🛡 QA) và **Xuất ngược file JSON** (tự đồng bộ `extensions.world === character_book.name`).
 
+## Kiểm tra & so sánh Preset (tab 🎛 Preset)
+
+Nạp một hoặc nhiều preset Chat Completion (`.json`) — chọn nhiều file một lúc, kéo thả, hoặc mở bằng nút Nạp ở đầu trang (app tự nhận ra đó là preset). Preset được lưu trong trình duyệt (IndexedDB) nên lần sau mở app vẫn còn.
+
+- **🛡 Kiểm tra:** thứ tự prompt (`prompt_order` trỏ tới prompt không tồn tại, trùng identifier, prompt mồ côi), marker hệ thống (lịch sử chat, worldbook trước/sau, mô tả nhân vật, persona… bị thiếu hoặc tắt), EJS và macro `{{…}}` chưa đóng, chữ Hán sót, tên trong `sk_groups` không khớp, thông số API ngoài khoảng (temperature, top_p, penalty, max tokens ≥ context, prompt chiếm quá nhiều context), regex lỗi/chậm, script lỗi cú pháp. Kèm danh sách prompt theo đúng thứ tự gửi, đánh dấu prompt nằm sau lịch sử chat.
+- **⚖ So sánh prompt:** đặt các preset cạnh nhau, ghép prompt theo identifier; ● bật ○ tắt, **≠** nội dung khác preset gốc ⭐, **＋** prompt chỉ có ở preset đó. Bấm một dòng để xem diff từng dòng (tô sáng từng từ bị sửa) hoặc xem song song.
+- **⚙ Thông số / 🧩 Regex:** so temperature, context, max tokens, prefill, prompt phụ…; so regex theo tên (find, replace, placement, cờ).
+
 ## Xuất Card thành ảnh PNG (💾 Xuất ▾ → 🖼)
 
 Biến card đang mở (kể cả card nạp từ `.json`/`.charx`) thành ảnh PNG chuẩn SillyTavern: dữ liệu được nhúng vào chunk `ccv3` (V3, ST đọc ưu tiên) và `chara` (bản V2 cho app cũ) — kéo thả PNG vào ST là nhập đủ card, Worldbook, regex, script.
