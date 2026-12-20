@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { parsePreset, checkPreset, comparePresets, diffLines, countUnclosedMacros, isChatCompletionPreset, describeJsonKind } from '../public/js/preset-engine.js';
+import { parsePreset, checkPreset, comparePresets, pairPrompts, normalizePromptName, textSimilarity, diffLines, countUnclosedMacros, isChatCompletionPreset, describeJsonKind } from '../public/js/preset-engine.js';
 
 function makePreset(overrides = {}) {
   const prompts = [
@@ -91,4 +91,89 @@ test('diffLines produces a minimal line diff', () => {
     d.map((x) => `${x.type[0]}${x.text}`),
     ['sa', 'db', 'aB', 'sc', 'sd', 'ae']
   );
+});
+
+/* ---------- Ghép prompt trái ↔ phải ---------- */
+
+const COT_A = `Trước khi viết, hãy suy nghĩ trong thẻ <thinking>:
+1. Tóm tắt diễn biến gần nhất và vị trí của {{char}}.
+2. Liệt kê mục tiêu, cảm xúc và bí mật của từng nhân vật đang có mặt.
+3. Chọn ba hướng phát triển khả dĩ, loại hướng sáo rỗng.
+4. Kiểm tra ngôi kể, thì, giọng văn theo yêu cầu của người dùng.
+5. Lên dàn ý đoạn tiếp theo rồi mới viết chính văn.`;
+const COT_B = `Trước khi viết, hãy suy nghĩ trong thẻ <think>:
+1. Tóm tắt diễn biến gần nhất và vị trí của {{char}}.
+2. Liệt kê mục tiêu, cảm xúc và bí mật của từng nhân vật đang có mặt.
+3. Chọn hai hướng phát triển khả dĩ, loại hướng sáo rỗng.
+4. Kiểm tra ngôi kể, thì, giọng văn theo yêu cầu của người dùng.
+5. Lên dàn ý đoạn tiếp theo rồi mới viết chính văn.`;
+
+function presetOf(prompts) {
+  return parsePreset({ prompts, prompt_order: [{ character_id: 100001, order: prompts.map((p) => ({ identifier: p.identifier, enabled: p.enabled !== false })) }] }, 'x');
+}
+
+test('normalizePromptName bỏ emoji, dấu câu, khoảng trắng', () => {
+  assert.equal(normalizePromptName('🧠 CoT — Suy nghĩ!'), normalizePromptName('cot suy nghĩ'));
+  assert.notEqual(normalizePromptName('Ngôi thứ nhất'), normalizePromptName('Ngôi thứ hai'));
+});
+
+test('pairPrompts: ghép theo identifier, tên giống, nội dung giống dù tên và id khác', () => {
+  const A = presetOf([
+    { identifier: 'main', name: 'Main', content: 'Bạn là người kể chuyện.' },
+    { identifier: 'u-1', name: '🧠 CoT', content: 'Suy nghĩ từng bước.' },
+    { identifier: 'u-2', name: 'Chuỗi tư duy chính', content: COT_A },
+    { identifier: 'u-3', name: 'Văn phong cổ đại', content: 'Dùng giọng văn cổ phong, câu ngắn, nhiều điển cố.' },
+    { identifier: 'chatHistory', name: 'Chat History', marker: true },
+  ]);
+  const B = presetOf([
+    { identifier: 'main', name: 'Main Prompt', content: 'Bạn là người kể chuyện.' },
+    { identifier: 'x-9', name: 'CoT', content: 'Suy nghĩ thật kỹ.', enabled: false },
+    { identifier: 'x-7', name: '💭 Think mode', content: COT_B },
+    { identifier: 'x-8', name: 'Luật NSFW', content: 'Miêu tả trực tiếp, không né tránh, giữ nhịp chậm của cảnh.' },
+    { identifier: 'chatHistory', name: 'Chat History', marker: true },
+  ]);
+  const rows = pairPrompts(A, B);
+  const byA = (id) => rows.find((r) => r.a?.identifier === id);
+  assert.equal(byA('main').match, 'id');
+  assert.equal(byA('main').differs, false);
+  assert.equal(byA('u-1').match, 'name');
+  assert.equal(byA('u-1').b.identifier, 'x-9');
+  assert.equal(byA('u-1').differs, true);
+  assert.equal(byA('u-2').match, 'content');
+  assert.equal(byA('u-2').b.identifier, 'x-7');
+  assert.ok(byA('u-2').score > 0.5);
+  // hai prompt khác chủ đề không bị ghép chỉ vì dùng chung chữ tiếng Việt thông dụng
+  assert.equal(byA('u-3').b, null);
+  const onlyB = rows.find((r) => r.b?.identifier === 'x-8');
+  assert.equal(onlyB.a, null);
+  // prompt chỉ có bên phải đứng sau prompt đứng trước nó bên phải
+  assert.equal(rows[rows.indexOf(onlyB) - 1].b?.identifier, 'x-7');
+  assert.equal(byA('chatHistory').match, 'id');
+});
+
+test('pairPrompts: ghép tay ưu tiên, ép không ghép thì không tự ghép lại', () => {
+  const A = presetOf([
+    { identifier: 'a1', name: 'CoT', content: COT_A },
+    { identifier: 'a2', name: 'Khác', content: 'Một prompt khác hẳn về nội dung.' },
+  ]);
+  const B = presetOf([
+    { identifier: 'b1', name: 'Think', content: COT_B },
+    { identifier: 'b2', name: 'Phụ', content: 'Nội dung phụ.' },
+  ]);
+  assert.equal(pairPrompts(A, B).find((r) => r.a?.identifier === 'a1').b.identifier, 'b1');
+  const manual = pairPrompts(A, B, { links: [['a1', 'b2']] });
+  const r1 = manual.find((r) => r.a?.identifier === 'a1');
+  assert.equal(r1.b.identifier, 'b2');
+  assert.equal(r1.match, 'manual');
+  assert.ok(manual.some((r) => r.b?.identifier === 'b1' && !r.a));
+  const none = pairPrompts(A, B, { noneA: ['a1'], noneB: ['b1'] });
+  assert.equal(none.find((r) => r.a?.identifier === 'a1').b, null);
+  // id không còn tồn tại thì bỏ qua
+  assert.doesNotThrow(() => pairPrompts(A, B, { links: [['zzz', 'b1']] }));
+});
+
+test('textSimilarity', () => {
+  assert.equal(textSimilarity('a b c', 'a b c'), 1);
+  assert.ok(textSimilarity(COT_A, COT_B) > 0.7);
+  assert.ok(textSimilarity(COT_A, 'Miêu tả trực tiếp, không né tránh.') < 0.1);
 });

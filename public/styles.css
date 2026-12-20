@@ -2409,3 +2409,73 @@ textarea:focus {
 .th-log-warn {
   color: var(--warn);
 }
+
+/* ---------- So sánh prompt: trái ↔ phải ---------- */
+.preset-table.cmp2 {
+  table-layout: fixed;
+  width: 100%;
+}
+.preset-table.cmp2 th:nth-child(1),
+.preset-table.cmp2 th:nth-child(5) {
+  width: auto;
+}
+.preset-table.cmp2 th:nth-child(2),
+.preset-table.cmp2 th:nth-child(4) {
+  width: 76px;
+}
+.preset-table.cmp2 th:nth-child(3) {
+  width: 66px;
+}
+.preset-table.cmp2 th,
+.preset-table.cmp2 td {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.preset-table.cmp2 td.pc-name {
+  max-width: none;
+}
+.preset-table.cmp2 td.pc-same-name:last-child {
+  color: var(--text-muted);
+}
+.preset-table.cmp2 tr.row-changed td.pc-match {
+  background: rgba(245, 158, 11, 0.13);
+}
+.preset-table.cmp2 tr.row-changed td.pc-match b {
+  color: var(--warn);
+}
+.preset-table.cmp2 tr.row-only-a td:nth-child(-n + 2),
+.preset-table.cmp2 tr.row-only-b td:nth-child(n + 4) {
+  background: rgba(34, 197, 94, 0.08);
+}
+.pm {
+  font-size: 11px;
+  color: var(--text-muted);
+  font-variant-numeric: tabular-nums;
+}
+.pm-manual {
+  color: var(--accent);
+}
+.pm-content {
+  color: var(--info, #60a5fa);
+}
+.pm-only {
+  color: var(--ok);
+}
+.cmp-sides {
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.cmp-side {
+  max-width: 220px;
+  padding: 3px 6px;
+  font-size: 12px;
+}
+.pv-pair {
+  max-width: 340px;
+  padding: 3px 6px;
+  font-size: 12px;
+}
+.pm-fuzzy {
+  color: var(--warn);
+}

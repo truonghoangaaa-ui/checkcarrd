@@ -380,6 +380,189 @@ export function alignPrompts(presets, baseIndex = 0) {
   });
 }
 
+/* ------------------------------------------------------------------ */
+/* Ghép prompt giữa 2 preset (trái ↔ phải)                             */
+/* ------------------------------------------------------------------ */
+
+/** Tên prompt rút gọn để so: bỏ emoji, dấu câu, khoảng trắng, phân biệt hoa thường. */
+export function normalizePromptName(name) {
+  return String(name || '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+const SIM_CAP = 20000;
+
+const simWords = (text) =>
+  String(text || '')
+    .slice(0, SIM_CAP)
+    .normalize('NFKC')
+    .toLowerCase()
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter(Boolean);
+
+/** Tập cặp 2 từ liên tiếp (tiếng Việt dùng chung quá nhiều cụm ký tự ngắn nên so theo từ). */
+function wordPairs(text) {
+  const w = simWords(text);
+  const set = new Set();
+  for (let i = 0; i + 1 < w.length; i++) set.add(`${w[i]} ${w[i + 1]}`);
+  if (!set.size && w.length) set.add(w[0]);
+  return set;
+}
+
+function dice(a, b) {
+  if (!a.size || !b.size) return 0;
+  const [small, big] = a.size <= b.size ? [a, b] : [b, a];
+  let n = 0;
+  for (const x of small) if (big.has(x)) n++;
+  return (2 * n) / (a.size + b.size);
+}
+
+/** Độ giống nội dung 0..1 (Dice trên cặp 2 từ liên tiếp). */
+export function textSimilarity(a, b) {
+  if (a === b) return 1;
+  return dice(wordPairs(a), wordPairs(b));
+}
+
+const cellOf = (o) => ({
+  identifier: o.identifier,
+  name: o.name,
+  enabled: Boolean(o.enabled),
+  orphan: Boolean(o.orphan),
+  marker: Boolean(o.marker),
+  tokens: o.tokens || 0,
+  content: o.content || '',
+  index: o.index ?? null,
+  role: o.role || 'system',
+});
+
+/**
+ * Ghép prompt của preset trái (A) với preset phải (B), kể cả khi tên / identifier khác nhau.
+ * Thứ tự ghép: tay (manual) → identifier → tên giống (bỏ emoji, dấu) → nội dung giống ('content')
+ * hoặc tên gần giống ('fuzzy') — chấm điểm có trọng số IDF để cụm từ phổ biến không gây ghép nhầm.
+ * @param {object} manual { links: [[idA, idB]], noneA: [idA], noneB: [idB] } — ghép tay / ép không ghép
+ * @returns {{ key, a, b, match: 'manual'|'id'|'name'|'content'|'fuzzy'|null, score, parts, differs, marker }[]}
+ *   theo thứ tự preset trái; prompt chỉ có bên phải chèn sau prompt đứng trước nó bên phải.
+ */
+export function pairPrompts(A, B, manual = {}, { minScore = 0.25 } = {}) {
+  const listA = A.ordered.filter((o) => !o.missing);
+  const listB = B.ordered.filter((o) => !o.missing);
+  const pairOfA = new Map(); // idA → { idB, match, score }
+  const takenB = new Map(); // idB → idA
+  const blockedA = new Set(manual.noneA || []);
+  const blockedB = new Set(manual.noneB || []);
+  const hasA = new Set(listA.map((o) => o.identifier));
+  const hasB = new Set(listB.map((o) => o.identifier));
+  const link = (ia, ib, match, score, parts = null) => {
+    pairOfA.set(ia, { idB: ib, match, score, parts });
+    takenB.set(ib, ia);
+  };
+  const freeA = (o) => !pairOfA.has(o.identifier) && !blockedA.has(o.identifier);
+  const freeB = (o) => !takenB.has(o.identifier) && !blockedB.has(o.identifier);
+
+  for (const [ia, ib] of manual.links || []) {
+    if (!hasA.has(ia) || !hasB.has(ib) || pairOfA.has(ia) || takenB.has(ib)) continue;
+    const a = listA.find((o) => o.identifier === ia);
+    const b = listB.find((o) => o.identifier === ib);
+    link(ia, ib, 'manual', textSimilarity(a.content, b.content));
+  }
+  // 1. cùng identifier
+  for (const a of listA) {
+    if (!freeA(a)) continue;
+    const b = listB.find((o) => o.identifier === a.identifier);
+    if (b && freeB(b)) link(a.identifier, b.identifier, 'id', a.content === b.content ? 1 : textSimilarity(a.content, b.content));
+  }
+  // 2. tên giống nhau (marker chỉ ghép theo identifier)
+  const byName = new Map();
+  for (const b of listB) {
+    if (!freeB(b) || b.marker) continue;
+    const k = normalizePromptName(b.name);
+    if (k && !byName.has(k)) byName.set(k, b);
+  }
+  for (const a of listA) {
+    if (!freeA(a) || a.marker) continue;
+    const b = byName.get(normalizePromptName(a.name));
+    if (b && freeB(b)) link(a.identifier, b.identifier, 'name', a.content === b.content ? 1 : textSimilarity(a.content, b.content));
+  }
+  // 3. nội dung / tên gần giống — ghép tham lam theo điểm cao nhất.
+  //    Nội dung so bằng cặp 2 từ có trọng số IDF: cụm câu nào preset cũng có (vd "của nhân vật") gần như không tính,
+  //    nên hai prompt khác chủ đề không bị ghép nhầm. Tên so theo từ (bỏ emoji, dấu câu).
+  const candA = listA.filter((o) => freeA(o) && !o.marker);
+  const candB = listB.filter((o) => freeB(o) && !o.marker);
+  if (candA.length && candB.length) {
+    const feat = (o) => ({ o, g: wordPairs(o.content), n: new Set(simWords(o.name)) });
+    const fa = candA.map(feat);
+    const fb = candB.map(feat);
+    const df = new Map();
+    for (const x of [...fa, ...fb]) for (const g of x.g) df.set(g, (df.get(g) || 0) + 1);
+    const ndf = new Map();
+    for (const x of [...fa, ...fb]) for (const w of x.n) ndf.set(w, (ndf.get(w) || 0) + 1);
+    const N = fa.length + fb.length;
+    const mkIdf = (table) => {
+      const cache = new Map();
+      return (g) => {
+        let v = cache.get(g);
+        if (v === undefined) cache.set(g, (v = Math.log(1 + N / (table.get(g) || 1))));
+        return v;
+      };
+    };
+    const idf = mkIdf(df);
+    const nidf = mkIdf(ndf);
+    // trọng số tính sẵn một lần cho mỗi prompt
+    for (const x of [...fa, ...fb]) {
+      x.gw = new Map([...x.g].map((g) => [g, idf(g)]));
+      x.gt = [...x.gw.values()].reduce((t, v) => t + v, 0);
+      x.nw = new Map([...x.n].map((w) => [w, nidf(w)]));
+      x.nt = [...x.nw.values()].reduce((t, v) => t + v, 0);
+    }
+    const wdice = (p, q, tp, tq) => {
+      if (!tp || !tq) return 0;
+      const [small, big] = p.size <= q.size ? [p, q] : [q, p];
+      let n = 0;
+      for (const [k, v] of small) if (big.has(k)) n += v;
+      return (2 * n) / (tp + tq);
+    };
+    const pairs = [];
+    for (const x of fa) {
+      for (const y of fb) {
+        const same = x.o.content === y.o.content && x.o.content.trim();
+        const c = same ? 1 : wdice(x.gw, y.gw, x.gt, y.gt);
+        const nm = wdice(x.nw, y.nw, x.nt, y.nt);
+        const score = same ? 1 : Math.max(c, 0.6 * nm + 0.4 * c);
+        if (score >= minScore && (c >= 0.15 || nm >= 0.55)) pairs.push([score, { content: c, name: nm }, x.o.identifier, y.o.identifier]);
+      }
+    }
+    pairs.sort((p, q) => q[0] - p[0]);
+    // nội dung giống ít (< 15%) mà vẫn ghép → do tên gần giống: báo riêng để người dùng biết độ tin cậy thấp hơn
+    for (const [sc, parts, ia, ib] of pairs) if (!pairOfA.has(ia) && !takenB.has(ib)) link(ia, ib, parts.content >= 0.15 ? 'content' : 'fuzzy', sc, parts);
+  }
+
+  // dựng hàng theo thứ tự bên trái, chèn hàng chỉ-có-bên-phải
+  const rows = listA.map((a) => {
+    const p = pairOfA.get(a.identifier);
+    const b = p ? listB.find((o) => o.identifier === p.idB) : null;
+    return { key: `a:${a.identifier}`, a: cellOf(a), b: b ? cellOf(b) : null, match: p ? p.match : null, score: p ? p.score : 0, parts: p ? p.parts : null };
+  });
+  const rowOfB = new Map(rows.filter((r) => r.b).map((r) => [r.b.identifier, r.key]));
+  let prevKey = null;
+  for (const b of listB) {
+    if (rowOfB.has(b.identifier)) {
+      prevKey = rowOfB.get(b.identifier);
+      continue;
+    }
+    const row = { key: `b:${b.identifier}`, a: null, b: cellOf(b), match: null, score: 0 };
+    const at = prevKey === null ? -1 : rows.findIndex((r) => r.key === prevKey);
+    rows.splice(at + 1, 0, row);
+    prevKey = row.key;
+  }
+  for (const r of rows) {
+    r.marker = Boolean(r.a?.marker || r.b?.marker);
+    r.differs = !r.a || !r.b || r.a.content !== r.b.content || r.a.enabled !== r.b.enabled;
+  }
+  return rows;
+}
+
 /** So sánh thông số / trường văn bản: [{ key, label, values, differs }] */
 export function compareSettings(presets) {
   const rows = [];
