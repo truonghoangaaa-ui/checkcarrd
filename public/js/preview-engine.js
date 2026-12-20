@@ -266,7 +266,8 @@ export function setThLibsInline(text) {
   TH_LIBS_INLINE = text || null;
 }
 
-export function buildInteractiveIframeSrcdoc(htmlPayload, statData, bridgeId) {
+/** extraHead: HTML chèn ngay sau cầu nối (vd trang ST giả gắn API Tavern Helper thật vào khung). */
+export function buildInteractiveIframeSrcdoc(htmlPayload, statData, bridgeId, extraHead = '') {
   const safeJson = JSON.stringify({ stat_data: statData || {} }).replace(/<\//g, '<\\/');
   // thư viện TH cấp sẵn cho iframe: lodash, jQuery, zod (z), YAML — đúng bản TH dùng
   const libsUrl = typeof document !== 'undefined' ? new URL('vendor/th-libs.js', document.baseURI).href : 'vendor/th-libs.js';
@@ -505,7 +506,7 @@ ${libsTag}
     post('log', { level: 'error', msg: 'Iframe Error: ' + e.message });
   });
 })();
-</script>`;
+</script>${extraHead}`;
 
   const raw = String(htmlPayload || '').trim();
   if (/<head[\s>]/i.test(raw)) {

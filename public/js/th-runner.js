@@ -5,7 +5,7 @@
  * (registerMvuSchema) kèm kết quả validate [initvar].
  */
 import { TH_API } from './th-api.js';
-import { thScriptEntries, prepareThCode, escapeInlineScript, isMvuFrameworkLoader, thImports, thShimMain, zodToSchemaJson, reviveSchemaNode } from './th-scripts.js';
+import { thCardData, thScriptEntries, prepareThCode, escapeInlineScript, isMvuFrameworkLoader, thImports, thShimMain, zodToSchemaJson, reviveSchemaNode } from './th-scripts.js';
 
 const BROWSER_GLOBALS = new Set(['require', 'module', 'exports', 'process', 'global', 'Buffer', '__dirname']);
 
@@ -59,6 +59,7 @@ function runOne(entry, ctx) {
     script: { id: s.id ?? channel, name: base.name, info: s.info || '', buttons: s.button?.buttons || [] },
     statData: ctx.statData || {},
     characterVars: ctx.characterVars || {},
+    card: ctx.card,
     charName: ctx.charName,
     userName: 'User',
     firstMes: ctx.firstMes,
@@ -140,6 +141,7 @@ export async function runThRuntime(cardState, { statData = {}, timeoutMs = 20000
     libsText: await loadThLibs(),
     statData,
     characterVars: d.extensions?.tavern_helper?.variables || {},
+    card: thCardData(d),
     charName: d.name || 'Char',
     firstMes: d.first_mes || '',
     timeoutMs,

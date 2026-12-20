@@ -1,5 +1,5 @@
 /**
- * Đóng gói các thư viện mà Tavern Helper cấp sẵn cho script/iframe (z, _, YAML, $, jQuery)
+ * Đóng gói các thư viện mà Tavern Helper cấp sẵn cho script/iframe (z, _, YAML, $, jQuery, showdown, DOMPurify, Vue)
  * thành một file IIFE duy nhất public/vendor/th-libs.js — chạy offline, đúng phiên bản TH dùng.
  *   node scripts/build-th-libs.mjs
  */
@@ -13,10 +13,14 @@ await build({
       import _ from 'lodash';
       import YAML from 'yaml';
       import jQuery from 'jquery';
+      import showdown from 'showdown';
+      import DOMPurify from 'dompurify';
       globalThis.z = z;
       globalThis._ = _;
       globalThis.YAML = YAML;
       globalThis.jQuery = globalThis.$ = jQuery;
+      globalThis.showdown = showdown;
+      globalThis.DOMPurify = DOMPurify;
     `,
     resolveDir: process.cwd(),
     loader: 'js',
@@ -26,7 +30,7 @@ await build({
   format: 'iife',
   target: 'es2020',
   legalComments: 'none',
-  banner: { js: '/* th-libs: zod 4.4.3 · lodash 4 · yaml 2 · jquery 3 · vue 3 · vue-router — build: node scripts/build-th-libs.mjs */' },
+  banner: { js: '/* th-libs: zod 4.4.3 · lodash 4 · yaml 2 · jquery 3 · showdown · dompurify · vue 3 · vue-router — build: node scripts/build-th-libs.mjs */' },
   outfile: 'public/vendor/th-libs.js',
 });
 // TH nạp sẵn Vue + VueRouter (bản global) cho iframe script/tin nhắn → nối nguyên văn vào cuối

@@ -39,6 +39,7 @@ import { runFullQaAudit, QA_CATEGORIES, applySafeFixes, formatQaMarkdownReport }
 import { parseSchemaFromScripts, setRuntimeSchema } from './schema-parser.js';
 import { thScriptList, thScriptEntries, thFolders, thScriptsSignature } from './th-scripts.js';
 import { runThRuntime, runtimeSchemaResult, loadThLibs } from './th-runner.js';
+import { buildStChatSrcdoc, stBootUrl } from './st-chat-preview.js';
 import { TH_API } from './th-api.js';
 import { Translator } from './translator.js';
 import { planCardTranslation, applyCardTranslation } from './card-translate.js';
@@ -350,8 +351,11 @@ function renderPreview() {
   const outEl = $('#preview-render-output');
   outEl.innerHTML = '';
   state.activeBridgeIds.clear();
+  state.thPreview = null;
 
-  if (blocks.length === 0) {
+  if (useThPreview()) {
+    renderThPreview(outEl);
+  } else if (blocks.length === 0) {
     outEl.innerHTML = '<div class="empty-muted">Nội dung trống. Bấm "✏️ Sửa nguồn" hoặc chọn nguồn khác để xem trước.</div>';
   } else {
     blocks.forEach((blk, idx) => {
@@ -391,6 +395,118 @@ function renderPreview() {
   renderBridgeLog();
 }
 
+/* ---------- Preview "như SillyTavern + Tavern Helper" ---------- */
+
+function hasActiveThScripts() {
+  const tree = state.card?.data?.extensions?.tavern_helper?.scripts || [];
+  return thScriptEntries(tree).some((e) => e.active && String(e.script.content || '').trim());
+}
+
+function useThPreview() {
+  const chip = $('#th-preview-chip');
+  const has = hasActiveThScripts();
+  if (chip) chip.hidden = !has;
+  return has && $('#chk-th-preview')?.checked && !state.selectedPreviewSource.startsWith('hud_');
+}
+
+/** Chat giả: tin 0 = first_mes + alternate_greetings (swipe), "Tin nhắn Test" thành tin 1. */
+function thPreviewMessages() {
+  const d = state.card.data;
+  const swipes = [d.first_mes || '', ...(d.alternate_greetings || [])];
+  const src = state.selectedPreviewSource;
+  const swipe_id = src.startsWith('alt_') ? Number(src.slice(4)) + 1 : 0;
+  const msgs = [{ name: d.name || 'Char', is_user: false, swipes, swipe_id }];
+  if (src === 'custom' && state.customPreviewMessage) msgs.push({ name: d.name || 'Char', is_user: false, swipes: [state.customPreviewMessage], swipe_id: 0 });
+  return msgs;
+}
+
+function thPreviewRegex(text, isUser, depth) {
+  const regexScripts = state.card.data.extensions?.regex_scripts || [];
+  return runRegexPipeline(String(text ?? ''), regexScripts, { plane: 'display', placement: isUser ? 1 : 2, depth }).text;
+}
+
+async function renderThPreview(outEl) {
+  const token = (state.thPreviewToken = (state.thPreviewToken || 0) + 1);
+  const wrap = document.createElement('div');
+  wrap.className = 'st-iframe-wrap th-st-wrap';
+  wrap.innerHTML = '<div class="empty-muted">⏳ Đang dựng trang SillyTavern giả và nạp script Tavern Helper…</div>';
+  outEl.appendChild(wrap);
+  let libsText = '';
+  try {
+    libsText = await loadThLibs();
+  } catch (err) {
+    wrap.innerHTML = `<div class="alert alert-warn">Không tải được thư viện Tavern Helper (vendor/th-libs.js): ${escapeHtml(err.message)}</div>`;
+    return;
+  }
+  if (token !== state.thPreviewToken) return;
+  const d = state.card.data;
+  const messages = thPreviewMessages();
+  const display = messages.map((m, i) => thPreviewRegex(m.swipes[m.swipe_id], m.is_user, messages.length - 1 - i));
+  const channel = `thp-${Math.random().toString(36).slice(2)}`;
+  const built = buildStChatSrcdoc({ channel, messages, display, scripts: d.extensions?.tavern_helper?.scripts || [], statData: state.liveStatData, characterVars: d.extensions?.tavern_helper?.variables || {}, charName: d.name || 'Char', userName: 'User', libsText, cardData: d });
+  const iframe = document.createElement('iframe');
+  // allow-same-origin + URL data: → origin riêng (không phải của app), iframe script con cùng origin với nó
+  iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-modals allow-popups');
+  wrap.innerHTML = '';
+  wrap.appendChild(iframe);
+  state.thPreview = { channel, iframe, html: built.html, scripts: built.scripts, buttons: built.buttons, errors: 0 };
+  iframe.src = stBootUrl(channel);
+}
+
+/** Chẩn đoán từ console: await window.__thInspect('.mes_text') */
+window.__thInspect = (selector, max) =>
+  new Promise((resolve) => {
+    const tp = state.thPreview;
+    if (!tp) return resolve(null);
+    state.thPreviewInspect = null;
+    tp.iframe.contentWindow.postMessage({ __thHost: tp.channel, type: 'inspect', selector, max }, '*');
+    setTimeout(() => resolve(state.thPreviewInspect), 400);
+  });
+
+function onThPreviewMessage(event) {
+  const tp = state.thPreview;
+  const msg = event.data;
+  if (!tp || !msg || event.source !== tp.iframe.contentWindow) return false;
+  if (msg.__stBootReady === tp.channel) {
+    tp.iframe.contentWindow.postMessage({ __stBoot: tp.channel, html: tp.html }, '*');
+    return true;
+  }
+  if (msg.__thRun !== tp.channel) return false;
+  const p = msg.payload || {};
+  const reply = (data) => tp.iframe.contentWindow?.postMessage({ __thHost: tp.channel, ...data }, '*');
+  if (msg.type === 'scripts') {
+    reply({ type: 'scripts', scripts: tp.scripts });
+    addBridgeLog('info', `Trang ST giả: chạy ${tp.scripts.length} script Tavern Helper${tp.buttons.length ? ` · nút: ${tp.buttons.join(', ')}` : ''}`);
+  } else if (msg.type === 'digest') {
+    // trang ST giả không có crypto.subtle (không phải secure context) → app tính hộ
+    Promise.resolve()
+      .then(() => crypto.subtle.digest(p.alg || 'SHA-256', p.data))
+      .then((data) => reply({ type: 'digested', req: p.req, data }))
+      .catch((err) => reply({ type: 'digested', req: p.req, error: String(err?.message || err) }));
+  } else if (msg.type === 'regex') {
+    reply({ type: 'regexed', req: p.req, text: thPreviewRegex(p.text, p.is_user, p.depth || 0) });
+  } else if (msg.type === 'fence') {
+    const bridgeId = `bridge_th_${Date.now()}_${p.key}`;
+    const meta = JSON.stringify({ id: `fence-${p.key}`, name: `Khối html · tin #${p.mesid ?? '?'}`, fence: true, messageId: p.mesid ?? 0 }).replace(/</g, '\\u003c');
+    const bind = `<script>try{parent.__thCore&&parent.__thCore.bindScript(window,${meta})}catch(e){}</script>`;
+    reply({ type: 'fenceDoc', key: p.key, srcdoc: buildInteractiveIframeSrcdoc(p.html, state.liveStatData, bridgeId, bind) });
+  } else if (msg.type === 'vars') {
+    state.liveStatData = deepClone(p.stat_data || {});
+    renderLiveVarsBox();
+    addBridgeLog('ok', 'Script Tavern Helper cập nhật biến');
+  } else if (msg.type === 'error') {
+    if (tp.errors++ > 40) return true;
+    addBridgeLog('err', `${p.script ? `[${p.script}${p.line ? ` · dòng ${p.line}` : ''}] ` : ''}${p.name || 'Error'}: ${p.message}`);
+  } else if (msg.type === 'log') {
+    if (/error|warn|toast/.test(p.level || '')) addBridgeLog(/error/.test(p.level) ? 'err' : 'info', `${p.script ? `[${p.script}] ` : ''}${p.level}: ${p.msg}`);
+  } else if (msg.type === 'inspect') {
+    state.thPreviewInspect = p;
+  } else if (msg.type === 'ready') {
+    addBridgeLog('ok', `Trang ST giả sẵn sàng (${p.messages} tin nhắn, ${p.scripts} script) — bấm thử giao diện bên trái`);
+  }
+  return true;
+}
+
 function renderLiveVarsBox() {
   const pretty = JSON.stringify(state.liveStatData || {}, null, 2);
   $('#live-vars-pretty').innerHTML = renderStructuredVarCards(state.liveStatData);
@@ -426,6 +542,7 @@ function renderBridgeLog() {
 }
 
 window.addEventListener('message', (event) => {
+  if (onThPreviewMessage(event)) return;
   const msg = event.data;
   if (!msg || !msg.__stStudioBridge) return;
   const iframe = state.activeBridgeIds.get(msg.bridgeId);
@@ -437,6 +554,8 @@ window.addEventListener('message', (event) => {
     renderLiveVarsBox();
     addBridgeLog('ok', `${msg.payload.api}() cập nhật biến thành công!`);
     toast('Biến đã được cập nhật từ giao diện tương tác!', 'ok');
+    const tp = state.thPreview;
+    if (tp) tp.iframe.contentWindow?.postMessage({ __thHost: tp.channel, type: 'setVars', stat_data: state.liveStatData }, '*');
   } else if (msg.type === 'slash') {
     addBridgeLog('ok', `triggerSlash: ${msg.payload.cmd}`);
   } else if (msg.type === 'chat_op') {
@@ -2855,6 +2974,7 @@ function wireEvents() {
     renderPreview();
   });
   $('#chk-dompurify').addEventListener('change', renderPreview);
+  $('#chk-th-preview').addEventListener('change', renderPreview);
   $('#btn-rerender-preview').addEventListener('click', renderPreview);
   $('#btn-edit-preview-source').addEventListener('click', () => {
     $('#preview-raw-drawer').hidden = !$('#preview-raw-drawer').hidden;

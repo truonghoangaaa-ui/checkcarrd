@@ -55,56 +55,18 @@ Card dùng **Tavern Helper (JS-Slash-Runner)** được kiểm như khi chạy t
 - **Bắt schema Zod thật** khi script gọi `registerMvuSchema` (import `mvu_zod.js`) hoặc `registerVariableSchema(schema, { type: 'message' })`. Schema này thay cho phân tích tĩnh — card dựng schema bằng helper/hàm/bảng tra (vd `obj()`, `table()`) giờ không còn báo nhầm "biến không có trong Schema" — và `[initvar]` được **parse bằng chính schema đó** (lỗi kiểu/enum/min-max → `ZOD_INITVAR_INVALID`).
 - **Phân tích tĩnh**: API đã bỏ (deprecated) kèm gợi ý thay thế, nút hiện trên thanh công cụ mà code không xử lý, import `http://` hoặc không ghim phiên bản, thư mục tắt mà script bên trong vẫn bật.
 - Script nạp khung MVU (`MagVarUpdate/bundle.js`) không chạy lại — app đã tự giả lập MVU.
-- Preview UI cũng nạp sẵn thư viện TH và stub đủ hàm TH nên giao diện dùng `# ST Card Studio — SillyTavern Card, Worldbook & Variable Previewer
-
-Công cụ web độc lập (100% chạy phía trình duyệt, không gửi dữ liệu card ra ngoài) giúp xem trước giao diện, đọc/sửa entry Worldbook, kiểm thử biến **MVU + Zod 4 + EJS (`getwi`/`getvar`) + TavernHelper Bridge**, kiểm định **Regex hai mặt phẳng (`markdownOnly` / `promptOnly`)**, và chạy **Kiểm toán QA 0–7** trước khi nạp vào SillyTavern.
-
-## Tính năng chính
-
-- **Nhập đa định dạng**: Kéo thả hoặc chọn file `.json` (`chara_card_v2` / `chara_card_v3`), ảnh `.png` (tự đọc chunk `ccv3` ưu tiên trên `chara`), gói `.charx` (ZIP), hoặc Worldbook `.json` độc lập.
-- **Preview Giao diện & Tương tác trực tiếp**:
-  - Chạy chuỗi `regex_scripts` (`markdownOnly`) tuần tự, tự động trích xuất block ```` ```html ``` ```` thành iframe tương tác có cầu nối giả lập `TavernHelper` (`getVariables`, `replaceVariables`, `insertOrAssignVariables`, `Mvu`, `triggerSlash`, `createChatMessages`, `setChatMessages`, `eventOn`).
-  - Nhấn nút trong StarterUI / HUD sẽ cập nhật trực tiếp cây biến `stat_data` và ghi log sự kiện theo thời gian thực.
-  - Hỗ trợ chế độ mô phỏng **DOMPurify** (cảnh báo `<script>` ngoài block ```` ```html ``` ````), hiển thị **Văn Sắc `§`** (16 mã + tooltip `§n text|tip §n` + tự sửa `#mã#hex`), đổi khung màn hình Desktop / Tablet / Mobile (`360px`).
-- **Quản lý & Sửa Entry Worldbook mượt cho 400+ entries**:
-  - Lọc nhanh theo trạng thái (`Bật`, `Tắt/getwi`, `Constant`, `EJS`, `D0-D1`, `[initvar]`, `Lỗi QA`), ước tính token từng entry và tổng ngân sách `constant`.
-  - Sửa trực tiếp `enabled`, `constant`, `selectiveLogic`, `position`, `depth`, `role`, `order`, `prevent_recursion`, `exclude_recursion`, `ignoreBudget`, từ khóa, nội dung và xem thử kết quả render EJS ngay tại chỗ.
-- **Phòng Test Biến (⚡ Test Biến)**:
-  - Parse YAML `[initvar]` + phát hiện **YAML Colon Trap** (`: ` chưa bọc ngoặc kép).
-  - **Bảng đối chiếu 4 chiều**: `[initvar]` ↔ `registerMvuSchema` (Zod 4) ↔ `[mvu_update]` ↔ `getvar()` trong EJS để biết biến nào ăn, biến nào thiếu hoặc lệch `enum`.
-  - **Giả lập `<UpdateVariable><JSONPatch>`** đủ 5 phép (`replace`, `delta`, `insert`, `remove`, `move`), bắt lỗi tiền tố `/stat_data/...`, hiển thị Diff Trước → Sau.
-  - **Chạy thử toàn bộ EJS & `await getwi()`**: Kiểm tra lỗi cú pháp, quên `await`, thiếu `@@always_enabled` liền kề, gộp `@@preprocessing` + `@@generate_before`, lệch hoa-thường tên entry.
-  - **Giả lập kích hoạt từ khóa** theo tin nhắn mẫu.
-- **Kiểm toán QA 0–7 theo đúng `card/QA.md`** (tab 🛡 QA) và **Xuất ngược file JSON** (tự đồng bộ `extensions.world === character_book.name`).
-
-## Kiểm tra & so sánh Preset (tab 🎛 Preset)
-
-Nạp một hoặc nhiều preset Chat Completion (`.json`) — chọn nhiều file một lúc, kéo thả, hoặc mở bằng nút Nạp ở đầu trang (app tự nhận ra đó là preset). Preset được lưu trong trình duyệt (IndexedDB) nên lần sau mở app vẫn còn.
-
-- **🛡 Kiểm tra:** thứ tự prompt (`prompt_order` trỏ tới prompt không tồn tại, trùng identifier, prompt mồ côi), marker hệ thống (lịch sử chat, worldbook trước/sau, mô tả nhân vật, persona… bị thiếu hoặc tắt), EJS và macro `{{…}}` chưa đóng, chữ Hán sót, tên trong `sk_groups` không khớp, thông số API ngoài khoảng (temperature, top_p, penalty, max tokens ≥ context, prompt chiếm quá nhiều context), regex lỗi/chậm, script lỗi cú pháp. Kèm danh sách prompt theo đúng thứ tự gửi, đánh dấu prompt nằm sau lịch sử chat.
-- **⚖ So sánh prompt:** đặt các preset cạnh nhau, ghép prompt theo identifier; ● bật ○ tắt, **≠** nội dung khác preset gốc ⭐, **＋** prompt chỉ có ở preset đó. Màn hình chia đôi: danh sách prompt bên trái (cuộn riêng, bấm hay đổi gì thanh cuộn cũng đứng yên), nội dung bên phải với **Diff 2 cột** (hai preset nằm hai nửa, dòng thẳng hàng, tô sáng từng từ bị sửa), **Diff gộp** hoặc **Toàn văn**. Chọn tự do preset bên trái/phải, ⇄ để đổi bên, ↑/↓ để chuyển prompt, kéo thanh giữa để đổi độ rộng.
-- **⚙ Thông số / 🧩 Regex:** so temperature, context, max tokens, prefill, prompt phụ…; so regex theo tên (find, replace, placement, cờ).
-
-## Xuất Card thành ảnh PNG (💾 Xuất ▾ → 🖼)
-
-Biến card đang mở (kể cả card nạp từ `.json`/`.charx`) thành ảnh PNG chuẩn SillyTavern: dữ liệu được nhúng vào chunk `ccv3` (V3, ST đọc ưu tiên) và `chara` (bản V2 cho app cũ) — kéo thả PNG vào ST là nhập đủ card, Worldbook, regex, script.
-
-- Ảnh nền: avatar sẵn có của card, ảnh bất kỳ bạn chọn (PNG/JPG/WebP…), hoặc **ảnh bìa tự tạo** theo tên nhân vật.
-- Kích thước: giữ nguyên PNG gốc (không nén lại) hoặc 400×600 / 512×768 / 768×1152 / 1024×1536, khớp khung kiểu lấp đầy hoặc vừa khung.
-- Xuất lại một PNG card cũ sẽ **thay** metadata cũ chứ không chồng thêm; ảnh không bị đụng tới.
-- Trước khi tải, app tự đọc lại file vừa tạo để xác nhận dữ liệu card nguyên vẹn.
-
-## Nhập truyện & Dịch card (tab 📥 Nhập · Dịch)
-
-- **Dịch card 1 nút**: chuyển Hán → Việt bằng từ điển kiểu QuickTranslate, ưu tiên **Names → VietPhrase → Phiên âm**, ghép cụm dài nhất. Có sẵn bảng phiên âm Hán-Việt 16.5k chữ (`public/dict/phienam.txt`); nạp thêm VietPhrase/Names `.txt` (dạng `中文=nghĩa`) để dịch theo cụm — từ điển được lưu trong IndexedDB của trình duyệt, không gửi đi đâu.
-  - Giữ nguyên: code EJS `<% %>`, macro `{{ }}`, thẻ/thuộc tính HTML, khối ````html/js/json`, `<script>/<style>`, decorator `@@`, entry `[initvar]`, script TavernHelper, tên biến & enum (Schema + [initvar]) và comment entry (getwi tra theo comment).
-  - Từ khóa entry: **thêm** bản dịch, không xóa từ khóa gốc. Regex `replaceString` và comment chỉ dịch khi bạn chọn.
-  - **Quét & xem trước** từng mục (trước/sau, số ký tự CJK còn lại), chọn mục rồi áp dụng; **Hoàn tác** lần dịch gần nhất.
-  - Chỉ có bảng phiên âm thì kết quả là âm Hán-Việt (hợp với tên riêng, thuật ngữ); muốn câu văn tự nhiên hãy nạp VietPhrase đầy đủ.
-- **Nhập nội dung truyện**: dùng script lấy text chương trên trang đọc truyện như bình thường rồi bấm **📋 Dán từ clipboard** (hoặc mở nhiều file `.txt`, tự sắp theo tên). App tách chương (`第N章`, `Chương N`, `Chapter N`, `Hồi N`… hoặc chia theo độ dài), cho chọn chương, tùy chọn chuyển Hán → Việt, rồi tạo entry Worldbook (mỗi chương 1 entry hoặc gộp 1 entry; mặc định **tắt** để làm tư liệu cho `getwi`). App không tự tải trang web.
-
-, `_`, `z`, `Vue` hiển thị được.
+- Preview UI cũng nạp sẵn thư viện TH và stub đủ hàm TH nên giao diện dùng `$`, `_`, `z`, `Vue` hiển thị được.
 - `[initvar]` giờ đọc bằng thư viện **yaml 2** (cùng thư viện MVU dùng) nên hiểu flow mapping `{ a: 1 }`, `[a, b]`, anchor…; vẫn cảnh báo YAML Colon Trap, Tab, trùng khóa.
+
+### Preview "Chạy Tavern Helper" (tab 👁 Preview UI)
+
+Card có script TH đang bật thì Preview mặc định dựng một **trang SillyTavern giả** (bật/tắt bằng ô **Chạy Tavern Helper**) để thấy đúng thứ người chơi thấy, kể cả bảng mở đầu do script dựng:
+
+- Tin nhắn hiển thị theo đúng chuỗi của ST: macro → regex hiển thị → bọc `<q>` → **showdown** (tuỳ chọn như ST) → **DOMPurify** (tiền tố `custom-` cho class, CSS gắn `.mes_text`). DOM giống ST: `#chat .mes[mesid] .mes_text`, mũi tên swipe (`first_mes` + `alternate_greetings`), nút script ở thanh dưới.
+- **Mỗi script chạy trong iframe riêng** như TH, `window.parent` là trang ST giả, `$` là jQuery của trang, nên script gắn sự kiện / chèn hộp thoại Vue vào `#chat` chạy như thật. Khối ````html``` trong tin nhắn cũng thành iframe có API TH dùng chung.
+- API đọc dữ liệu thật của card: `getTavernRegexes` (regex card theo kiểu TH), `isCharacterTavernRegexesEnabled`, `getWorldbook`/`getWorldbookNames`/`getCharWorldbookNames`/`getLorebookEntries`, `getCharacter`/`getCharData`; chat: `getChatMessages`, `setChatMessages` (đổi swipe…), `createChatMessages`, `deleteChatMessages`, `formatAsDisplayedMessage`; sự kiện `MESSAGE_SWIPED`, `CHARACTER_MESSAGE_RENDERED`…; có `localforage`, `crypto.subtle.digest`, `fetch('/api/…')` trả 404.
+- Biến hai chiều với **Biến Sống**: script đổi biến → bảng bên phải nhảy theo; nút trong khối html đổi biến → script đọc thấy giá trị mới. Lỗi / cảnh báo / toast của script hiện trong **Nhật ký** kèm tên script.
+- Trang ST giả có origin riêng (URL `data:`), không đọc được dữ liệu của app. Vì thế code kiểm tra qua **`window.top`** (vd `window.top.SillyTavern`) sẽ thấy app chứ không thấy ST giả; script cần máy chủ ST (`/api/…`, tạo sinh AI) chỉ chạy tới đó.
 
 Danh mục API sinh từ mã nguồn extension: `npm run sync:th -- "<thư mục JS-Slash-Runner>"` → `public/js/th-api.js`. Gói thư viện: `npm run build:th` → `public/vendor/th-libs.js` và `public/vendor/yaml.js` (cần `npm install`).
 

@@ -163,6 +163,25 @@ export function analyzeThScripts(scripts = []) {
   return findings;
 }
 
+/** Dữ liệu card đưa vào shim (getTavernRegexes, getWorldbook, getCharacter…). */
+export function thCardData(d = {}) {
+  const pick = (k) => (typeof d[k] === 'string' ? d[k] : '');
+  return {
+    worldName: d.extensions?.world || d.character_book?.name || null,
+    regexes: d.extensions?.regex_scripts || [],
+    entries: d.character_book?.entries || [],
+    description: pick('description'),
+    personality: pick('personality'),
+    scenario: pick('scenario'),
+    first_mes: pick('first_mes'),
+    mes_example: pick('mes_example'),
+    creator: pick('creator'),
+    creator_notes: pick('creator_notes'),
+    character_version: pick('character_version'),
+    alternate_greetings: Array.isArray(d.alternate_greetings) ? d.alternate_greetings : [],
+  };
+}
+
 /* ------------------------------------------------------------------ */
 /* Chuẩn bị code để chạy thử                                            */
 /* ------------------------------------------------------------------ */
@@ -336,7 +355,8 @@ export function thShimMain(cfg, zodToSchemaJson) {
   const short = (v, n = 400) => {
     let s;
     try {
-      s = typeof v === 'string' ? v : v instanceof Error ? `${v.name}: ${v.message}` : JSON.stringify(v);
+      // lỗi từ iframe script con là Error của realm khác → không dùng instanceof
+      s = typeof v === 'string' ? v : Object.prototype.toString.call(v) === '[object Error]' || (v && typeof v === 'object' && 'message' in v && 'stack' in v) ? `${v.name}: ${v.message}` : JSON.stringify(v);
     } catch {
       s = String(v);
     }
@@ -396,22 +416,34 @@ export function thShimMain(cfg, zodToSchemaJson) {
     return a;
   };
 
+  let varsTimer = 0;
+  const notifyVars = () => {
+    if (varsTimer) return;
+    varsTimer = setTimeout(() => {
+      varsTimer = 0;
+      send('vars', { stat_data: clone((vars.message && vars.message.stat_data) || {}) });
+    }, 30);
+  };
+
   const api = {};
   api.getVariables = (opt) => clone(vars[scopeOf(opt)]);
   api.getAllVariables = () => merge(merge(merge(merge({}, vars.global), vars.character), vars.chat), vars.message);
   api.replaceVariables = (v, opt) => {
     vars[scopeOf(opt)] = clone(v || {});
+    notifyVars();
   };
   api.updateVariablesWith = (fn, opt) => {
     const sc = scopeOf(opt);
     const r = fn(clone(vars[sc]));
-    if (r && typeof r.then === 'function') return r.then((x) => (vars[sc] = clone(x ?? vars[sc])));
+    if (r && typeof r.then === 'function') return r.then((x) => ((vars[sc] = clone(x ?? vars[sc])), notifyVars(), clone(vars[sc])));
     vars[sc] = clone(r ?? vars[sc]);
+    notifyVars();
     return clone(vars[sc]);
   };
   api.insertOrAssignVariables = (v, opt) => {
     const sc = scopeOf(opt);
     merge(vars[sc], v);
+    notifyVars();
     return clone(vars[sc]);
   };
   api.insertVariables = (v, opt) => {
@@ -423,6 +455,7 @@ export function thShimMain(cfg, zodToSchemaJson) {
       }
     };
     add(vars[sc], v);
+    notifyVars();
     return clone(vars[sc]);
   };
   api.deleteVariable = (path, opt) => {
@@ -432,6 +465,7 @@ export function thShimMain(cfg, zodToSchemaJson) {
     for (let i = 0; i < keys.length - 1 && cur; i++) cur = cur[keys[i]];
     const ok = !!(cur && keys[keys.length - 1] in cur);
     if (ok) delete cur[keys[keys.length - 1]];
+    if (ok) notifyVars();
     return { variables: clone(vars[sc]), delete_occurred: ok };
   };
 
@@ -474,7 +508,7 @@ export function thShimMain(cfg, zodToSchemaJson) {
 
   /* ---- nút & thông tin script ---- */
   let buttons = clone(cfg.script.buttons || []);
-  api.getButtonEvent = (name) => `${cfg.script.id}_${name}`;
+  api.getButtonEvent = (name) => (cfg.shared ? `__btn_${name}` : `${cfg.script.id}_${name}`);
   api.eventOnButton = (name, f) => on(api.getButtonEvent(name), f);
   api.getScriptButtons = () => clone(buttons);
   api.replaceScriptButtons = (b) => {
@@ -493,7 +527,6 @@ export function thShimMain(cfg, zodToSchemaJson) {
   api.getScriptId = () => cfg.script.id;
   api.getIframeName = () => `TH-script--${cfg.script.name}--${cfg.script.id}`;
   api.getCurrentMessageId = () => 0;
-  api.getLastMessageId = () => 0;
   api.getMessageId = () => 0;
   api.reloadIframe = () => {};
 
@@ -526,9 +559,149 @@ export function thShimMain(cfg, zodToSchemaJson) {
     };
 
   /* ---- chat / nhân vật ---- */
-  const msg0 = () => ({ message_id: 0, name: cfg.charName, role: 'assistant', is_hidden: false, message: cfg.firstMes || '', data: clone(vars.message), extra: {}, swipe_id: 0, swipes: [cfg.firstMes || ''], swipes_data: [clone(vars.message)] });
-  api.getChatMessages = () => [msg0()];
+  // chat giống ST: mỗi tin có swipes; tin 0 = first_mes (+ alternate_greetings)
+  const srcMsgs = Array.isArray(cfg.messages) && cfg.messages.length ? cfg.messages : [{ is_user: false, mes: cfg.firstMes || '', swipes: [cfg.firstMes || ''], swipe_id: 0 }];
+  const chat = srcMsgs.map((m) => {
+    const swipes = Array.isArray(m.swipes) && m.swipes.length ? m.swipes.map((x) => String(x ?? '')) : [String(m.mes ?? '')];
+    const swipe_id = Math.min(Math.max(Number(m.swipe_id) || 0, 0), swipes.length - 1);
+    return { name: m.name || (m.is_user ? cfg.userName : cfg.charName), is_user: !!m.is_user, is_system: false, mes: swipes[swipe_id], swipes, swipe_id, extra: {}, variables: [vars.message] };
+  });
+  const lastId = () => chat.length - 1;
+  const resolveId = (x) => {
+    const n = Number(String(x).replace(/\{\{lastMessageId\}\}/g, String(lastId())));
+    return n < 0 ? lastId() + 1 + n : n;
+  };
+  const rangeIds = (r) => {
+    const str = r === undefined || r === null ? `0-${lastId()}` : String(r).replace(/\{\{lastMessageId\}\}/g, String(lastId()));
+    const m = str.match(/^\s*(-?\d+)\s*(?:-\s*(-?\d+))?\s*$/);
+    if (!m) return [];
+    let a = resolveId(m[1]);
+    let b = m[2] !== undefined ? resolveId(m[2]) : a;
+    if (a > b) [a, b] = [b, a];
+    const out = [];
+    for (let i = Math.max(0, a); i <= Math.min(b, lastId()); i++) out.push(i);
+    return out;
+  };
+  const toMsg = (i) => {
+    const m = chat[i];
+    return { message_id: i, name: m.name, role: m.is_user ? 'user' : m.is_system ? 'system' : 'assistant', is_hidden: !!m.is_system, message: m.mes, data: clone(vars.message), extra: clone(m.extra), swipe_id: m.swipe_id, swipes: [...m.swipes], swipes_data: m.swipes.map(() => clone(vars.message)), swipes_info: m.swipes.map(() => ({})) };
+  };
+  const rerender = (ids) => {
+    try {
+      if (window.__stHost) window.__stHost.rerender(ids);
+    } catch (e) {
+      send('error', errInfo(e, { via: 'rerender' }));
+    }
+  };
+  api.getLastMessageId = () => lastId();
+  api.getChatMessages = (range, opt = {}) =>
+    rangeIds(range)
+      .map(toMsg)
+      .filter((m) => !opt.role || opt.role === 'all' || m.role === opt.role)
+      .filter((m) => !opt.hide_state || opt.hide_state === 'all' || (opt.hide_state === 'hidden') === m.is_hidden);
+  api.setChatMessages = async (list, opt = {}) => {
+    const ids = [];
+    for (const x of Array.isArray(list) ? list : [list]) {
+      const i = resolveId(x && x.message_id);
+      const m = chat[i];
+      if (!m) continue;
+      if (Array.isArray(x.swipes) && x.swipes.length) m.swipes = x.swipes.map((v) => String(v ?? ''));
+      if (x.swipe_id !== undefined) m.swipe_id = Math.min(Math.max(Number(x.swipe_id) || 0, 0), m.swipes.length - 1);
+      if (x.message !== undefined) m.swipes[m.swipe_id] = String(x.message ?? '');
+      m.mes = m.swipes[m.swipe_id];
+      if (x.name !== undefined) m.name = x.name;
+      if (x.role) m.is_user = x.role === 'user';
+      if (x.is_hidden !== undefined) m.is_system = !!x.is_hidden;
+      if (x.data !== undefined && i === lastId()) {
+        vars.message = clone(x.data);
+        notifyVars();
+      }
+      ids.push(i);
+    }
+    if (opt.refresh !== 'none' && ids.length) rerender(ids);
+  };
+  api.setChatMessage = async (field, id, opt = {}) => api.setChatMessages([{ message_id: id, ...(typeof field === 'string' ? { message: field } : field), ...(opt.swipe_id !== undefined ? { swipe_id: opt.swipe_id } : {}) }], opt);
+  api.createChatMessages = async (list, opt = {}) => {
+    const add = (Array.isArray(list) ? list : [list]).map((x) => ({ name: x.name || (x.role === 'user' ? cfg.userName : cfg.charName), is_user: x.role === 'user', is_system: !!x.is_hidden, mes: String(x.message ?? ''), swipes: [String(x.message ?? '')], swipe_id: 0, extra: {}, variables: [vars.message] }));
+    const at = opt.insert_at === undefined || opt.insert_at === 'end' ? chat.length : resolveId(opt.insert_at);
+    chat.splice(at, 0, ...add);
+    if (opt.refresh !== 'none') rerender(null);
+  };
+  api.deleteChatMessages = async (ids, opt = {}) => {
+    const del = new Set((Array.isArray(ids) ? ids : [ids]).map(resolveId));
+    for (let i = chat.length - 1; i >= 0; i--) if (del.has(i)) chat.splice(i, 1);
+    if (opt.refresh !== 'none') rerender(null);
+  };
+  api.retrieveDisplayedMessage = (id) => window.jQuery && window.jQuery(`#chat .mes[mesid="${resolveId(id)}"] .mes_text`);
+  api.formatAsDisplayedMessage = (text) => (window.__stHost ? window.__stHost.format(String(text ?? '')) : String(text ?? ''));
+  api.refreshOneMessage = async (id) => rerender([resolveId(id)]);
   api.substitudeMacros = (s) => String(s ?? '').replace(/\{\{char\}\}/gi, cfg.charName).replace(/\{\{user\}\}/gi, cfg.userName);
+  /* ---- dữ liệu card thật (regex, worldbook, thẻ) — script hay kiểm tra những thứ này ---- */
+  const card = cfg.card || {};
+  const worldName = card.worldName || null;
+  const PLACE = { 1: 'user_input', 2: 'ai_output', 3: 'slash_command', 5: 'world_info', 6: 'reasoning' };
+  const thRegexes = () =>
+    (card.regexes || []).map((r, i) => {
+      const place = new Set((r.placement || []).map((p) => PLACE[p]).filter(Boolean));
+      return {
+        id: String(r.id ?? `regex-${i}`),
+        script_name: r.scriptName || '',
+        enabled: !r.disabled,
+        scope: 'character',
+        find_regex: r.findRegex || '',
+        replace_string: r.replaceString || '',
+        trim_strings: r.trimStrings || [],
+        source: { user_input: place.has('user_input'), ai_output: place.has('ai_output'), slash_command: place.has('slash_command'), world_info: place.has('world_info'), reasoning: place.has('reasoning') },
+        destination: { display: !r.promptOnly, prompt: !r.markdownOnly },
+        run_on_edit: !!r.runOnEdit,
+        min_depth: r.minDepth ?? null,
+        max_depth: r.maxDepth ?? null,
+      };
+    });
+  const POS = ['before_character_definition', 'after_character_definition', 'before_author_note', 'after_author_note', 'at_depth', 'before_example_messages', 'after_example_messages', 'outlet'];
+  const LOGIC = ['and_any', 'not_all', 'not_any', 'and_all'];
+  const thEntries = () =>
+    (card.entries || []).map((e, i) => {
+      const x = e.extensions || {};
+      const pos = typeof x.position === 'number' ? x.position : e.position === 'before_char' ? 0 : 1;
+      return {
+        uid: Number(e.id ?? x.uid ?? i),
+        name: e.comment || e.name || '',
+        enabled: e.enabled !== false,
+        strategy: { type: e.constant ? 'constant' : x.vectorized ? 'vectorized' : 'selective', keys: e.keys || [], keys_secondary: { logic: LOGIC[x.selectiveLogic || 0] || 'and_any', keys: e.secondary_keys || [] }, scan_depth: x.scan_depth ?? 'same_as_global' },
+        position: { type: POS[pos] || 'after_character_definition', role: ['system', 'user', 'assistant'][x.role || 0] || 'system', depth: x.depth ?? 4, order: e.insertion_order ?? x.order ?? 100 },
+        content: e.content || '',
+        probability: x.useProbability === false ? 100 : x.probability ?? 100,
+        recursion: { prevent_incoming: !!x.exclude_recursion, prevent_outgoing: !!x.prevent_recursion, delay_until: x.delay_until_recursion ? 1 : null },
+        effect: { sticky: x.sticky ?? null, cooldown: x.cooldown ?? null, delay: x.delay ?? null },
+        extra: {},
+      };
+    });
+  api.getTavernRegexes = (opt = {}) => {
+    const t = opt.type || opt.scope || 'all';
+    return t === 'all' || t === 'character' ? thRegexes() : [];
+  };
+  api.isCharacterTavernRegexesEnabled = () => true;
+  api.formatAsTavernRegexedString = (text) => String(text ?? '');
+  api.getWorldbookNames = () => (worldName ? [worldName] : []);
+  api.getGlobalWorldbookNames = () => [];
+  api.getCharWorldbookNames = () => ({ primary: worldName, additional: [] });
+  api.getChatWorldbookName = () => null;
+  api.getWorldbook = async (name) => (name === worldName ? thEntries() : []);
+  api.getLorebooks = () => (worldName ? [worldName] : []);
+  api.getCharLorebooks = () => ({ primary: worldName, additional: [] });
+  api.getCurrentCharPrimaryLorebook = () => worldName;
+  api.getChatLorebook = () => null;
+  api.getLorebookEntries = async (name) =>
+    name !== worldName
+      ? []
+      : thEntries().map((e, i) => ({ uid: e.uid, display_index: i, comment: e.name, enabled: e.enabled, type: e.strategy.type, position: e.position.type, depth: e.position.depth, role: e.position.role, order: e.position.order, probability: e.probability, keys: e.strategy.keys, logic: e.strategy.keys_secondary.logic, filters: e.strategy.keys_secondary.keys, scan_depth: e.strategy.scan_depth, content: e.content }));
+  const charObj = () => ({ avatar: 'studio.png', version: card.character_version || '', creator: card.creator || '', creator_notes: card.creator_notes || '', worldbook: worldName, description: card.description || '', first_messages: [card.first_mes || '', ...(card.alternate_greetings || [])], extensions: { regex_scripts: thRegexes(), tavern_helper: { scripts: [], variables: clone(cfg.characterVars || {}) } } });
+  api.getCharacter = async () => charObj();
+  api.getCharData = () => ({ name: cfg.charName, description: card.description || '', personality: card.personality || '', scenario: card.scenario || '', first_mes: card.first_mes || '', mes_example: card.mes_example || '', avatar: 'studio.png', data: { ...clone(card), extensions: { world: worldName } } });
+  api.getCharAvatarPath = () => '/img/ai4.png';
+  api.getCurrentCharacterId = () => '0';
+  api.getCharacterIds = () => ['0'];
   api.getCurrentCharacterName = () => cfg.charName;
   api.getCharacterNames = () => [cfg.charName];
   api.getCurrentPersonaName = () => cfg.userName;
@@ -588,13 +761,16 @@ export function thShimMain(cfg, zodToSchemaJson) {
   };
   const mvuZod = { registerMvuSchema: (x) => captureSchema('registerMvuSchema', x) };
   api.registerVariableSchema = (x, option) => captureSchema('registerVariableSchema', x, option);
-  window.__thShim = { mvuZod };
+  window.__thShim = { mvuZod, chat, api: null, send, errInfo };
+  // MagVarUpdate cũng đặt registerMvuSchema làm biến toàn cục (script schema hay gọi thẳng)
+  api.registerMvuSchema = mvuZod.registerMvuSchema;
 
   const Mvu = {
     events: { VARIABLE_INITIALIZED: 'mag_variable_initiailized', VARIABLE_UPDATE_STARTED: 'mag_variable_update_started', COMMAND_PARSED: 'mag_command_parsed', VARIABLE_UPDATE_ENDED: 'mag_variable_update_ended', BEFORE_MESSAGE_UPDATE: 'mag_before_message_update' },
     getMvuData: (opt) => clone(vars[scopeOf(opt || { type: 'message' })]),
     replaceMvuData: async (d, opt) => {
       vars[scopeOf(opt || { type: 'message' })] = clone(d);
+      notifyVars();
     },
     parseMessage: async (_m, old) => clone(old),
     isDuringExtraAnalysis: () => false,
@@ -603,7 +779,15 @@ export function thShimMain(cfg, zodToSchemaJson) {
       for (const k of String(path).split('.')) cur = cur == null ? undefined : cur[k];
       return cur === undefined ? o.default_value : cur;
     },
-    setMvuVariable: async () => true,
+    setMvuVariable: async (d, path, value) => {
+      if (!d || typeof d !== 'object') return false;
+      if (!isObj(d.stat_data)) d.stat_data = {};
+      const keys = String(path).split('.');
+      let cur = d.stat_data;
+      for (const k of keys.slice(0, -1)) cur = isObj(cur[k]) ? cur[k] : (cur[k] = {});
+      cur[keys[keys.length - 1]] = value;
+      return true;
+    },
     reloadInitVar: async () => true,
   };
   // 'then' phải là undefined, nếu không await waitGlobalInitialized('Mvu') sẽ coi Mvu là promise và treo
@@ -613,7 +797,7 @@ export function thShimMain(cfg, zodToSchemaJson) {
   /* ---- SillyTavern ---- */
   const evSrc = { on: (t, f) => on(t, f), once: (t, f) => api.eventOnce(t, f), emit: (t, ...a) => api.eventEmit(t, ...a), removeListener: (t, f) => api.eventRemoveListener(t, f), makeFirst: (t, f) => on(t, f, 'first'), makeLast: (t, f) => on(t, f) };
   const ctx = {
-    chat: [{ name: cfg.charName, is_user: false, mes: cfg.firstMes || '', extra: {}, swipe_id: 0, swipes: [cfg.firstMes || ''], variables: [clone(vars.message)] }],
+    chat,
     characters: [{ name: cfg.charName, avatar: 'studio.png', data: { name: cfg.charName, extensions: {} } }],
     characterId: 0,
     this_chid: 0,
@@ -623,7 +807,8 @@ export function thShimMain(cfg, zodToSchemaJson) {
     chatId: 'st-card-studio',
     getCurrentChatId: () => 'st-card-studio',
     chatMetadata: { variables: {} },
-    extensionSettings: {},
+    // app mô phỏng Prompt Template (EJS) → khai báo như ST có cài & bật
+    extensionSettings: { EjsTemplate: { enabled: true }, variables: { global: {} } },
     eventSource: evSrc,
     eventTypes: cfg.api.tavern_events,
     event_types: cfg.api.tavern_events,
@@ -642,6 +827,115 @@ export function thShimMain(cfg, zodToSchemaJson) {
     POPUP_TYPE: { TEXT: 1, CONFIRM: 2, INPUT: 3 },
     Popup: function () {},
   };
+  // localforage của ST (IndexedDB) — bản giả lưu trong bộ nhớ, đủ API cho script lưu/đọc dữ liệu
+  const makeForage = () => {
+    const m = new Map();
+    const done = (v, cb) => {
+      if (typeof cb === 'function') cb(null, v);
+      return Promise.resolve(v);
+    };
+    const lf = {
+      INDEXEDDB: 'asyncStorage',
+      LOCALSTORAGE: 'localStorageWrapper',
+      WEBSQL: 'webSQLStorage',
+      getItem: (k, cb) => done(m.has(String(k)) ? clone(m.get(String(k))) : null, cb),
+      setItem: (k, v, cb) => (m.set(String(k), clone(v)), done(v, cb)),
+      removeItem: (k, cb) => (m.delete(String(k)), done(undefined, cb)),
+      clear: (cb) => (m.clear(), done(undefined, cb)),
+      length: (cb) => done(m.size, cb),
+      key: (i, cb) => done([...m.keys()][i] ?? null, cb),
+      keys: (cb) => done([...m.keys()], cb),
+      iterate: (fn, cb) => {
+        let i = 0;
+        for (const [k, v] of m) {
+          const r = fn(clone(v), k, ++i);
+          if (r !== undefined) return done(r, cb);
+        }
+        return done(undefined, cb);
+      },
+      config: () => true,
+      ready: () => Promise.resolve(),
+      driver: () => 'asyncStorage',
+      setDriver: () => Promise.resolve(),
+      supports: () => true,
+      defineDriver: () => Promise.resolve(),
+      createInstance: () => makeForage(),
+      dropInstance: () => (m.clear(), Promise.resolve()),
+    };
+    return lf;
+  };
+  window.localforage = makeForage();
+
+  // Trang ST giả có origin riêng (không phải secure context) → không có crypto.subtle / randomUUID.
+  // digest nhờ app tính hộ qua postMessage; randomUUID tự dựng từ getRandomValues.
+  const digestWait = new Map();
+  let digestSeq = 0;
+  const toBuf = (d) => {
+    const tag = Object.prototype.toString.call(d);
+    if (tag === '[object ArrayBuffer]') return d.slice(0);
+    if (d && d.buffer && typeof d.byteLength === 'number') return d.buffer.slice(d.byteOffset || 0, (d.byteOffset || 0) + d.byteLength);
+    return new TextEncoder().encode(String(d ?? '')).buffer;
+  };
+  const subtleShim = {
+    digest: (alg, data) =>
+      new Promise((resolve, reject) => {
+        const req = ++digestSeq;
+        digestWait.set(req, { resolve, reject });
+        send('digest', { req, alg: typeof alg === 'string' ? alg : alg && alg.name, data: toBuf(data) });
+        setTimeout(() => {
+          if (digestWait.has(req)) {
+            digestWait.delete(req);
+            reject(new Error('crypto.subtle.digest không chạy được trong chạy thử'));
+          }
+        }, 5000);
+      }),
+  };
+  const uuid = () => {
+    const b = crypto.getRandomValues(new Uint8Array(16));
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    const h = [...b].map((x) => x.toString(16).padStart(2, '0')).join('');
+    return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+  };
+  const patchCrypto = (win) => {
+    try {
+      if (!win.crypto) return;
+      if (!win.crypto.subtle) Object.defineProperty(win.crypto, 'subtle', { value: subtleShim, configurable: true });
+      if (typeof win.crypto.randomUUID !== 'function') Object.defineProperty(win.crypto, 'randomUUID', { value: uuid, configurable: true });
+    } catch {
+      /* bỏ qua */
+    }
+  };
+  patchCrypto(window);
+  // fetch('/api/...') tới máy chủ ST: không có máy chủ → trả 404 JSON thay vì lỗi parse URL
+  const patchFetch = (win) => {
+    try {
+      const orig = win.fetch;
+      if (!orig || orig.__stStudio) return;
+      const f = function (input, init) {
+        const u = typeof input === 'string' ? input : input && input.url;
+        if (typeof u === 'string' && /^\/(?!\/)/.test(u)) {
+          send('log', { level: 'info', msg: `fetch ${u.slice(0, 80)} → 404 (không có máy chủ SillyTavern khi xem thử)` });
+          return Promise.resolve(new win.Response(JSON.stringify({ error: 'SillyTavern server not available in preview' }), { status: 404, headers: { 'Content-Type': 'application/json' } }));
+        }
+        return orig.call(win, input, init);
+      };
+      f.__stStudio = true;
+      win.fetch = f;
+    } catch {
+      /* bỏ qua */
+    }
+  };
+  patchFetch(window);
+  window.addEventListener('message', (e) => {
+    const d = e.data;
+    if (!d || d.__thHost !== cfg.channel || d.type !== 'digested' || !digestWait.has(d.req)) return;
+    const w = digestWait.get(d.req);
+    digestWait.delete(d.req);
+    if (d.error) w.reject(new Error(d.error));
+    else w.resolve(d.data);
+  });
+  ctx.libs = { localforage: window.localforage, lodash: window._, showdown: window.showdown, DOMPurify: window.DOMPurify, yaml: window.YAML };
   ctx.getContext = () => window.SillyTavern;
   window.SillyTavern = ctx;
 
@@ -651,13 +945,15 @@ export function thShimMain(cfg, zodToSchemaJson) {
     return { remove() {} };
   };
   window.toastr = { info: toast('info'), success: toast('success'), warning: toast('warning'), error: toast('error'), clear() {}, remove() {}, options: {} };
-  window.showdown = {
-    Converter: function () {
-      this.makeHtml = (s) => String(s ?? '');
-      this.setOption = () => {};
-    },
-    setOption() {},
-  };
+  if (!window.showdown || typeof window.showdown.Converter !== 'function') {
+    window.showdown = {
+      Converter: function () {
+        this.makeHtml = (s) => String(s ?? '');
+        this.setOption = () => {};
+      },
+      setOption() {},
+    };
+  }
   window.EjsTemplate = {
     evalTemplate: async (c) => String(c ?? ''),
     prepareContext: async (x) => ({ ...(x || {}), variables: api.getAllVariables() }),
@@ -702,6 +998,7 @@ export function thShimMain(cfg, zodToSchemaJson) {
     }
   }
   window.TavernHelper = { ...api, _bind: {} };
+  window.__thShim.api = api;
 
   /* ---- bắt log & lỗi ---- */
   let logCount = 0;
@@ -718,4 +1015,87 @@ export function thShimMain(cfg, zodToSchemaJson) {
   window.addEventListener('message', (e) => {
     if (e.data && e.data.__thRunCollect === cfg.channel) window.__thFlush();
   });
+
+  /*
+   * Preview: mỗi script chạy trong iframe con riêng (như TH), cùng origin với trang này.
+   * bindScript gắn vào window của iframe con: hàm TH dùng chung (biến, sự kiện, chat), hàm theo
+   * script (id, tên, nút), thư viện của trang cha ($ của trang ST như predefine.js của TH), bắt lỗi.
+   */
+  const SHARED_LIBS = ['localforage', '_', '$', 'jQuery', 'z', 'YAML', 'showdown', 'DOMPurify', 'toastr', 'Vue', 'VueRouter', 'EjsTemplate', 'Mvu', 'SillyTavern', 'TavernHelper', 'tavern_events', 'iframe_events', '__thShim'];
+  const bindScript = (win, meta) => {
+    for (const [k, v] of Object.entries(api)) {
+      try {
+        win[k] = v;
+      } catch {
+        /* bỏ qua */
+      }
+    }
+    for (const k of SHARED_LIBS) {
+      // khung khối html có thư viện riêng (jQuery trỏ vào document của khung, như TH)
+      if (meta.fence && /^(\$|jQuery|_|z|YAML|showdown|DOMPurify|Vue|VueRouter)$/.test(k)) continue;
+      try {
+        if (window[k] !== undefined) win[k] = window[k];
+      } catch {
+        /* bỏ qua */
+      }
+    }
+    for (const k of ['localStorage', 'sessionStorage']) {
+      try {
+        void win[k].length;
+      } catch {
+        try {
+          Object.defineProperty(win, k, { value: window[k], configurable: true });
+        } catch {
+          /* bỏ qua */
+        }
+      }
+    }
+    patchCrypto(win);
+    patchFetch(win);
+    let btns = clone(meta.buttons || []);
+    const own = {
+      getScriptId: () => meta.id,
+      getScriptName: () => meta.name,
+      getScriptInfo: () => meta.info || '',
+      getIframeName: () => (meta.fence ? `TH-message--${meta.messageId}--0` : `TH-script--${meta.name}--${meta.id}`),
+      getCurrentMessageId: () => (meta.fence ? meta.messageId : lastId()),
+      getScriptButtons: () => clone(btns),
+      replaceScriptButtons: (b) => {
+        btns = clone(b || []);
+      },
+      updateScriptButtonsWith: (fn) => (btns = clone(fn(clone(btns)) || btns)),
+      appendInexistentScriptButtons: (b) => {
+        for (const x of b || []) if (!btns.some((y) => y.name === x.name)) btns.push(clone(x));
+      },
+      errorCatched: (fn) =>
+        function (...a) {
+          try {
+            const r = fn.apply(this, a);
+            if (r && typeof r.then === 'function') return r.catch((e) => send('error', errInfo(e, { script: meta.name, via: 'errorCatched' })));
+            return r;
+          } catch (e) {
+            send('error', errInfo(e, { script: meta.name, via: 'errorCatched' }));
+          }
+        },
+    };
+    Object.assign(win, own);
+    win.TavernHelper = { ...api, ...own, _bind: {} };
+    if (meta.fence) return; // cầu nối của khung đã tự báo log/lỗi
+    let n = 0;
+    for (const level of ['error', 'warn', 'info', 'log']) {
+      const orig = win.console[level].bind(win.console);
+      win.console[level] = (...a) => {
+        if (n++ < 60) send('log', { level, script: meta.name, msg: short(a.map((x) => short(x, 300)).join(' '), 500) });
+        orig(...a);
+      };
+    }
+    win.addEventListener('error', (e) => send('error', errInfo(e.error || { name: 'Error', message: e.message }, { script: meta.name, line: e.lineno ? Math.max(1, e.lineno - (meta.offset || 0)) : null, uncaught: true })));
+    win.addEventListener('unhandledrejection', (e) => send('error', errInfo(e.reason, { script: meta.name, async: true })));
+  };
+  // app đẩy biến mới vào (vd nút trong khối html đổi biến) → script đọc lại thấy giá trị mới
+  const setStat = (d) => {
+    vars.message.stat_data = clone(d || {});
+    vars.message.display_data = clone(d || {});
+  };
+  window.__thCore = { api, chat, send, bindScript, setStat };
 }

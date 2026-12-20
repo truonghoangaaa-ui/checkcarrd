@@ -618,6 +618,11 @@ textarea:focus {
   min-height: 180px;
 }
 
+.st-iframe-wrap.th-st-wrap iframe {
+  height: min(78vh, 920px);
+  min-height: 420px;
+}
+
 /* Văn Sắc tooltip */
 .vs-tooltip {
   border-bottom: 1px dashed var(--accent);
