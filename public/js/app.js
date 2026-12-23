@@ -28,7 +28,6 @@ import {
   simulateKeywordTriggers,
 } from './variable-engine.js';
 import {
-  discoverUiRegexWidgets,
   runRegexPipeline,
   extractRenderBlocks,
   renderSafeProseHtml,
@@ -43,6 +42,7 @@ import { parseSchemaFromScripts, setRuntimeSchema } from './schema-parser.js';
 import { thScriptList, thScriptEntries, thFolders, thScriptsSignature } from './th-scripts.js';
 import { runThRuntime, runtimeSchemaResult, loadThLibs } from './th-runner.js';
 import { buildStChatSrcdoc, stBootUrl } from './st-chat-preview.js';
+import { buildScreens, enterBattle, regexesForScreen, SCREEN_GROUPS } from './preview-screens.js';
 import { TH_API } from './th-api.js';
 import { Translator } from './translator.js';
 import { planCardTranslation, applyCardTranslation } from './card-translate.js';
@@ -59,7 +59,16 @@ const state = {
   liveVarsViewMode: 'pretty',
   customPreviewMessage: `<thought>\nKiểm tra trạng thái thương cảng sau cơn mưa lớn.\n</thought>\n\n<content>\nTiếng bước chân vang lên trên bến gỗ §h#d4a853Thương Cảng Ánh Trăng§h. Thuyền trưởng §nCassian|Chỉ huy tàu tuần tra Hắc Ưng§n ngẩng đầu nhìn bóng người vừa bước ra khỏi quán rượu.\n</content>\n\n<UpdateVariable>\n<JSONPatch>\n[\n  {"op": "delta", "path": "/Nhân_vật/HP", "value": -10},\n  {"op": "replace", "path": "/Thế_giới/Năm_AN", "value": 990},\n  {"op": "insert", "path": "/Nhân_vật/Túi_đồ/-", "value": "Giấy thông hành dấu sáp đỏ"}\n]\n</JSONPatch>\n</UpdateVariable>`,
   selectedPreviewSource: 'first_mes',
-  discoveredWidgets: [],
+  screens: null, // danh sách màn hình của card (buildScreens), null = cần dựng lại
+  screenVariant: {},
+  screenEdits: {},
+  screenResults: {},
+  screenCommon: [],
+  screenTest: null,
+  battleBackup: null,
+  appliedUpdate: null,
+  fakeReply: 'auto',
+  lastFakeReply: '',
   selectedEntryId: null,
   entryViewMode: 'read',
   entrySettingsOpen: false,
@@ -151,7 +160,8 @@ function adoptCard(card, { filename = '', avatarBlob = null, demo = false, edite
   state.lastQa = null;
   const initRes = initializeVariablesFromCard(card);
   state.liveStatData = deepClone(initRes.statData);
-  state.discoveredWidgets = discoverUiRegexWidgets(card.data.extensions?.regex_scripts || []);
+  Object.assign(state, { screens: null, screenVariant: {}, screenEdits: {}, screenResults: {}, screenCommon: [], battleBackup: null, appliedUpdate: null, fakeReply: 'auto' });
+  if (state.screenTest) state.screenTest.stop = true;
   state.selectedPreviewSource = 'first_mes';
   const entries = card.data.character_book?.entries || [];
   state.selectedEntryId = entries.length ? entries[0].id : null;
@@ -194,6 +204,7 @@ function updateHeaderBadges() {
 /** Gọi sau mọi thay đổi vào card: cập nhật số đếm, lưu tạm, kiểm tra lại (gom các lần gõ phím liên tiếp). */
 function cardChanged({ now = false } = {}) {
   state.edited = true;
+  state.screens = null;
   updateHeaderBadges();
   updateSaveState();
   scheduleSave();
@@ -399,86 +410,145 @@ function renderStructuredVarCards(obj) {
    TAB 1: LIVE PREVIEW ENGINE
    =========================== */
 
-function populatePreviewSources() {
-  const sel = $('#preview-source-select');
-  const d = state.card.data;
-  state.discoveredWidgets = discoverUiRegexWidgets(d.extensions?.regex_scripts || []);
-
-  const opts = [
-    { value: 'first_mes', label: 'Lời mở đầu' },
-    ...state.discoveredWidgets.map((w) => ({
-      value: w.key,
-      label: `Giao diện: ${w.name}`,
-    })),
-    ...(d.alternate_greetings || []).map((_, idx) => ({
-      value: `alt_${idx}`,
-      label: `Lời mở đầu ${idx + 2}`,
-    })),
-    { value: 'custom', label: 'Tin nhắn thử' },
-  ];
-
-  sel.innerHTML = opts.map((o) => `<option value="${o.value}">${escapeHtml(o.label)}</option>`).join('');
-  if (opts.some((o) => o.value === state.selectedPreviewSource)) {
-    sel.value = state.selectedPreviewSource;
-  } else {
-    state.selectedPreviewSource = 'first_mes';
-    sel.value = 'first_mes';
+/** Danh sách màn hình của card; dựng lại khi card đổi (cardChanged xóa state.screens). */
+function getScreens() {
+  if (!state.screens) {
+    state.screens = buildScreens(state.card, { statData: state.liveStatData, schemaRoot: currentSchemaTree() });
+    if (!state.screens.screens.some((s) => s.id === state.selectedPreviewSource)) state.selectedPreviewSource = 'first_mes';
   }
-
-  // Render quick 1-click switcher bar for StarterUI vs In-Game MVU-Zod HUDs
-  const hudBar = $('#preview-hud-bar');
-  if (state.discoveredWidgets.length > 0) {
-    hudBar.hidden = false;
-    hudBar.innerHTML = `
-      <span class="inline-label">Xem nhanh</span>
-      <button class="filter-chip ${state.selectedPreviewSource === 'first_mes' ? 'active' : ''}" data-src="first_mes">Lời mở đầu</button>
-      ${state.discoveredWidgets
-        .map(
-          (w) => `<button class="filter-chip ${state.selectedPreviewSource === w.key ? 'active' : ''}" data-src="${w.key}">${escapeHtml(w.name)}</button>`
-        )
-        .join('')}
-    `;
-    hudBar.querySelectorAll('.filter-chip').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        state.selectedPreviewSource = btn.dataset.src;
-        renderPreview();
-      });
-    });
-  } else {
-    hudBar.hidden = true;
-  }
+  return state.screens.screens;
 }
 
-function getPreviewSourceText() {
+const currentScreen = () => getScreens().find((s) => s.id === state.selectedPreviewSource) || getScreens()[0];
+const variantIndex = (s) => Math.min(state.screenVariant[s.id] || 0, Math.max(0, (s.variants?.length || 1) - 1));
+const editKey = (s) => `${s.id}#${variantIndex(s)}`;
+
+const SCREEN_STATUS = {
+  ok: { label: 'Ổn', cls: 'pill-ok' },
+  warn: { label: 'Có lỗi script', cls: 'pill-warn' },
+  net: { label: 'Cần mạng', cls: 'pill-warn' },
+  empty: { label: 'Trống', cls: 'pill-err' },
+  err: { label: 'Lỗi', cls: 'pill-err' },
+  run: { label: 'Đang thử', cls: 'pill-accent' },
+};
+
+function screenText(s) {
   const d = state.card.data;
-  if (state.selectedPreviewSource === 'first_mes') return d.first_mes || '';
-  if (state.selectedPreviewSource.startsWith('hud_')) {
-    const widget = state.discoveredWidgets.find((w) => w.key === state.selectedPreviewSource);
-    if (!widget) return '';
-    return widget.sampleTrigger === '__DIRECT_REGEX_HTML__' ? widget.replaceString : widget.sampleTrigger;
-  }
-  if (state.selectedPreviewSource.startsWith('alt_')) {
-    const idx = Number(state.selectedPreviewSource.slice(4));
-    return (d.alternate_greetings || [])[idx] || '';
-  }
-  return state.customPreviewMessage || '';
+  if (s.kind === 'greeting') return s.swipe ? (d.alternate_greetings || [])[s.swipe - 1] || '' : d.first_mes || '';
+  if (s.kind === 'custom') return state.customPreviewMessage || '';
+  const edited = state.screenEdits[editKey(s)];
+  if (edited !== undefined) return edited;
+  if (s.direct) return d.extensions?.regex_scripts?.[s.regex]?.replaceString || '';
+  return s.variants?.[variantIndex(s)]?.text || '';
 }
 
 function setPreviewSourceText(val) {
   const d = state.card.data;
-  if (state.selectedPreviewSource === 'first_mes') d.first_mes = val;
-  else if (state.selectedPreviewSource.startsWith('alt_')) {
-    const idx = Number(state.selectedPreviewSource.slice(4));
-    d.alternate_greetings[idx] = val;
-  } else {
-    state.customPreviewMessage = val;
+  const s = currentScreen();
+  if (s.kind === 'greeting') {
+    if (s.swipe) d.alternate_greetings[s.swipe - 1] = val;
+    else d.first_mes = val;
+    return true;
   }
+  if (s.kind === 'custom') state.customPreviewMessage = val;
+  else state.screenEdits[editKey(s)] = val;
+  return false;
+}
+
+/** Mở một màn. Màn chiến đấu đặt biến tạm; sang màn khác thì biến trở về như cũ. */
+function selectScreen(id, variant) {
+  const prev = currentScreen();
+  const next = getScreens().find((s) => s.id === id) || currentScreen();
+  if (state.battleBackup && (next.id !== prev.id || !next.battle)) {
+    state.liveStatData = state.battleBackup.stat;
+    state.battleBackup = null;
+  }
+  state.selectedPreviewSource = next.id;
+  if (variant !== undefined) state.screenVariant[next.id] = variant;
+  if (next.battle && !state.battleBackup) {
+    const { stat, changed } = enterBattle(state.liveStatData, currentSchemaTree());
+    state.battleBackup = { stat: state.liveStatData, changed };
+    state.liveStatData = stat;
+  }
+  state.appliedUpdate = null;
+  renderPreview();
+}
+
+function stepScreen(delta) {
+  const list = getScreens();
+  const i = list.findIndex((s) => s.id === currentScreen().id);
+  selectScreen(list[(i + delta + list.length) % list.length].id);
+}
+
+function renderScreenPicker() {
+  const list = getScreens();
+  const cur = currentScreen();
+  const groups = SCREEN_GROUPS.map((g) => ({ ...g, items: list.filter((s) => s.group === g.id) })).filter((g) => g.items.length);
+  const sel = $('#preview-source-select');
+  sel.innerHTML = groups.map((g) => `<optgroup label="${escapeHtml(g.label)}">${g.items.map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)}</option>`).join('')}</optgroup>`).join('');
+  sel.value = cur.id;
+
+  const listEl = $('#screen-list');
+  const top = listEl.scrollTop;
+  listEl.innerHTML = groups
+    .map(
+      (g) => `<div class="screen-group">${escapeHtml(g.label)} <span class="muted">${g.items.length}</span></div>${g.items
+        .map((s) => {
+          const r = state.screenResults[s.id];
+          const st = r && SCREEN_STATUS[r.status];
+          return `<button class="screen-item ${s.id === cur.id ? 'active' : ''}" data-screen="${escapeHtml(s.id)}"${s.id === cur.id ? ' aria-current="true"' : ''}>
+            <span class="screen-name">${escapeHtml(s.name)}</span>
+            ${st ? `<span class="pill ${st.cls}">${st.label}</span>` : s.remote?.length ? '<span class="pill" title="Giao diện này tải từ mạng">Tải từ mạng</span>' : ''}
+            ${r?.note ? `<span class="screen-hint">${escapeHtml(r.note)}</span>` : s.hint && s.hint !== s.name ? `<span class="screen-hint">${escapeHtml(s.hint)}</span>` : ''}
+          </button>`;
+        })
+        .join('')}`
+    )
+    .join('');
+  listEl.scrollTop = top;
+
+  const results = Object.values(state.screenResults).filter((r) => r.status !== 'run');
+  const count = (k) => results.filter((r) => r.status === k).length;
+  const bad = count('err') + count('empty');
+  $('#screen-summary').textContent = state.screenTest
+    ? `Đang thử ${state.screenTest.done + 1}/${state.screenTest.total}`
+    : results.length
+      ? [`${count('ok')} ổn`, count('warn') && `${count('warn')} có lỗi script`, count('net') && `${count('net')} cần mạng`, bad && `${bad} trống hoặc lỗi`].filter(Boolean).join(' · ')
+      : `${list.length} màn`;
+  $('#btn-test-screens').textContent = state.screenTest ? 'Dừng' : 'Thử hết màn hình';
+  $('#screen-common').innerHTML = (state.screenCommon || []).map((t) => `<div class="alert alert-warn">${escapeHtml(t)}</div>`).join('');
+
+  const reply = $('#fake-reply-select');
+  const msgs = list.filter((s) => s.kind === 'message' && !s.user && !s.battle && s.variants?.length);
+  reply.innerHTML = [`<option value="auto">Chính văn mẫu</option>`, `<option value="ask">Hỏi tôi mỗi lần</option>`, ...msgs.map((s) => `<option value="${escapeHtml(s.id)}">${escapeHtml(s.name)}</option>`)].join('');
+  reply.value = [...reply.options].some((o) => o.value === state.fakeReply) ? state.fakeReply : 'auto';
+}
+
+/** Dòng ghi chú trên khung xem: mẫu thứ mấy, lấy từ đâu, biến nào đang đặt thử. */
+function renderScreenNote(s) {
+  const el = $('#screen-note');
+  const v = s.variants?.[variantIndex(s)];
+  const parts = [];
+  if ((s.variants?.length || 0) > 1) {
+    parts.push(`<div class="toolbar-group"><button class="btn btn-xs btn-secondary" data-variant="-1" aria-label="Mẫu trước"><svg class="icon" aria-hidden="true"><use href="#i-prev"/></svg></button>
+      <span>Mẫu ${variantIndex(s) + 1}/${s.variants.length}: ${escapeHtml(v.label)}</span>
+      <button class="btn btn-xs btn-secondary" data-variant="1" aria-label="Mẫu sau"><svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg></button></div>`);
+  }
+  if (v?.origin && s.kind === 'message' && !s.battle) parts.push(`<span class="muted">${escapeHtml(v.origin)}</span>`);
+  if (s.direct) parts.push('<span class="muted">Không tìm được mẫu khớp regex, đang vẽ thẳng phần thay thế. Bấm "Sửa nội dung" để dán câu trả lời thật.</span>');
+  if (s.disabled) parts.push('<span>Regex này đang tắt trong card, chỉ bật tạm để xem.</span>');
+  if (s.kind === 'button') parts.push(`<span>Đã bấm nút "${escapeHtml(s.button)}" sau khi script chạy xong.</span>`);
+  if (state.battleBackup) parts.push(`<span>Đang đặt thử: ${escapeHtml(state.battleBackup.changed.slice(0, 4).join(', '))}${state.battleBackup.changed.length > 4 ? ` và ${state.battleBackup.changed.length - 4} biến khác` : ''}. Sang màn khác, biến trở về như cũ.</span>`);
+  el.hidden = !parts.length;
+  el.innerHTML = parts.join('');
 }
 
 function renderPreview() {
   if (!state.card) return;
-  populatePreviewSources();
+  renderScreenPicker();
+  hideAiAsk(null);
 
+  const screen = currentScreen();
   const d = state.card.data;
   $('#preview-char-name').textContent = d.nickname || d.name || 'Character';
   $('#preview-char-meta').textContent = d.extensions?.world ? `Worldbook: ${d.extensions.world}` : 'Chưa gắn Worldbook';
@@ -490,42 +560,32 @@ function renderPreview() {
     avatarEl.textContent = (d.name || 'ST').slice(0, 2).toUpperCase();
   }
 
-  const rawText = getPreviewSourceText();
+  const rawText = screenText(screen);
   $('#preview-raw-textarea').value = rawText;
+  applyMessageUpdate(rawText);
+  renderScreenNote(screen);
 
-  const regexScripts = d.extensions?.regex_scripts || [];
-  const simDomPurify = $('#chk-dompurify').checked;
-  let rxRes = runRegexPipeline(rawText, regexScripts, { plane: 'display', placement: 2, depth: 0 });
-  let { blocks, rawScriptWarnings } = extractRenderBlocks(rxRes.text);
+  const regexScripts = regexesForScreen(d.extensions?.regex_scripts || [], screen, rawText);
+  const rxRes = runRegexPipeline(rawText, regexScripts, { plane: 'display', placement: screen.user ? 1 : 2, depth: 0 });
+  const { blocks, rawScriptWarnings } = extractRenderBlocks(rxRes.text);
 
-  // Fallback for complex HUD regexes whose findRegex has lookaheads/anchors: render replaceString HTML directly
-  if (state.selectedPreviewSource.startsWith('hud_') && !blocks.some((b) => b.type === 'html_iframe')) {
-    const widget = state.discoveredWidgets.find((w) => w.key === state.selectedPreviewSource);
-    if (widget) {
-      const directExtracted = extractRenderBlocks(widget.replaceString);
-      if (directExtracted.blocks.some((b) => b.type === 'html_iframe')) {
-        blocks = directExtracted.blocks;
-      } else if (/<html|<!doctype|<div|<style/i.test(widget.replaceString)) {
-        blocks = [{ type: 'html_iframe', content: widget.replaceString }];
-      }
-    }
-  }
-
-  const allWarnings = [...rxRes.warnings, ...rawScriptWarnings];
-  $('#preview-warnings').innerHTML = allWarnings
-    .map((w) => `<div class="alert alert-warn">${escapeHtml(w)}</div>`)
-    .join('');
+  const useSt = $('#chk-th-preview').checked;
+  $('#dompurify-chip').hidden = useSt;
+  $('.preview-stage').classList.toggle('is-st', useSt);
+  const missed = screen.regex !== undefined && !screen.direct && !rxRes.trace.some((t) => t.changed) ? ['Nội dung này không khớp regex của màn đang xem, nên giao diện không hiện.'] : [];
+  $('#preview-warnings').innerHTML = [...missed, ...(screen.direct ? [] : rawScriptWarnings)].map((w) => `<div class="alert alert-warn">${escapeHtml(w)}</div>`).join('');
 
   const outEl = $('#preview-render-output');
   outEl.innerHTML = '';
   state.activeBridgeIds.clear();
   state.thPreview = null;
 
-  if (useThPreview()) {
-    renderThPreview(outEl);
+  if (useSt) {
+    renderThPreview(outEl, screen, rawText, regexScripts);
   } else if (blocks.length === 0) {
-    outEl.innerHTML = '<div class="empty-muted">Chỗ này trống. Bấm "Sửa nội dung" để viết, hoặc chọn mục khác ở ô "Đang xem".</div>';
+    outEl.innerHTML = '<div class="empty-muted">Chỗ này trống. Bấm "Sửa nội dung" để viết, hoặc chọn màn khác.</div>';
   } else {
+    const simDomPurify = $('#chk-dompurify').checked;
     blocks.forEach((blk, idx) => {
       if (blk.type === 'prose') {
         const div = document.createElement('div');
@@ -546,10 +606,11 @@ function renderPreview() {
   }
 
   const traceEl = $('#preview-regex-trace');
+  const rxWarnings = rxRes.warnings.map((w) => `<div class="alert alert-warn">${escapeHtml(w)}</div>`).join('');
   if (rxRes.trace.length === 0) {
     traceEl.innerHTML = '<div class="empty-muted">Không có regex hiển thị nào đang bật.</div>';
   } else {
-    traceEl.innerHTML = rxRes.trace
+    traceEl.innerHTML = rxWarnings + rxRes.trace
       .map(
         (t) => `<div class="trace-row">
           <span class="${t.changed ? '' : 'muted'}">${escapeHtml(t.name)}${t.changed ? '' : ' (không khớp)'}</span>
@@ -563,37 +624,52 @@ function renderPreview() {
   renderBridgeLog();
 }
 
-/* ---------- Preview "như SillyTavern + Tavern Helper" ---------- */
+const UPDATE_BLOCK_RE = /<(?:UpdateVariable|json_?patch)>/i;
 
-function hasActiveThScripts() {
-  const tree = state.card?.data?.extensions?.tavern_helper?.scripts || [];
-  return thScriptEntries(tree).some((e) => e.active && String(e.script.content || '').trim());
+/** Tin đang xem có khối cập nhật biến → áp dụng một lần khi mở màn (vẽ lại không cộng dồn). */
+function applyMessageUpdate(text) {
+  if (state.appliedUpdate === text) return;
+  state.appliedUpdate = text;
+  if (!UPDATE_BLOCK_RE.test(text)) return;
+  const res = applyUpdateVariableBlock(text, state.liveStatData, { schemaTree: currentSchemaTree() });
+  if (res.appliedOps.length) state.liveStatData = res.nextData;
+  for (const e of res.errors) addBridgeLog('err', `Cập nhật biến: ${e}`);
+  if (res.appliedOps.length) addBridgeLog('ok', `Đã áp dụng ${res.appliedOps.length} cập nhật biến có trong tin này`);
 }
 
-function useThPreview() {
-  const chip = $('#th-preview-chip');
-  const has = hasActiveThScripts();
-  if (chip) chip.hidden = !has;
-  return has && $('#chk-th-preview')?.checked && !state.selectedPreviewSource.startsWith('hud_');
+/* ---------- Trang SillyTavern giả + Tavern Helper ---------- */
+
+/** Biến của từng lời mở đầu: <initvar> thay hẳn biến khởi tạo, rồi tới <UpdateVariable> trong lời đó. */
+function greetingStat(text) {
+  let stat = state.liveStatData;
+  if (/<initvar>[\s\S]*?<\/initvar>/i.test(text)) {
+    const parsed = parseInitvarYaml(text);
+    if (parsed.data && !parsed.errors.length) stat = parsed.data;
+  }
+  if (UPDATE_BLOCK_RE.test(text)) stat = applyUpdateVariableBlock(text, stat).nextData;
+  return stat;
 }
 
-/** Chat giả: tin 0 = first_mes + alternate_greetings (swipe), "Tin nhắn Test" thành tin 1. */
-function thPreviewMessages() {
+/** Cuộc chat giả cho màn đang xem. Màn nào cũng là tin cuối, để đúng độ sâu regex và class last_mes. */
+function screenMessages(screen, text) {
   const d = state.card.data;
-  const swipes = [d.first_mes || '', ...(d.alternate_greetings || [])];
-  const src = state.selectedPreviewSource;
-  const swipe_id = src.startsWith('alt_') ? Number(src.slice(4)) + 1 : 0;
-  const msgs = [{ name: d.name || 'Char', is_user: false, swipes, swipe_id }];
-  if (src === 'custom' && state.customPreviewMessage) msgs.push({ name: d.name || 'Char', is_user: false, swipes: [state.customPreviewMessage], swipe_id: 0 });
-  return msgs;
+  const name = d.name || 'Char';
+  if (screen.kind === 'greeting') {
+    const swipes = [d.first_mes || '', ...(d.alternate_greetings || [])];
+    return [{ name, is_user: false, swipes, swipe_id: screen.swipe, stats: swipes.map((t, i) => (i === screen.swipe ? state.liveStatData : greetingStat(t))) }];
+  }
+  const before = (screen.variants?.[variantIndex(screen)]?.before || []).map((t) => ({ name, is_user: false, swipes: [t], swipe_id: 0 }));
+  const msgs = [{ name, is_user: false, swipes: ['Lời mở đầu được thu gọn để tập trung vào màn đang thử.'], swipe_id: 0 }, ...before];
+  if (screen.user) return [...msgs, { name: 'User', is_user: true, swipes: [text], swipe_id: 0 }];
+  return [...msgs, { name: 'User', is_user: true, swipes: ['Tiếp tục.'], swipe_id: 0 }, { name, is_user: false, swipes: [text], swipe_id: 0 }];
 }
 
 function thPreviewRegex(text, isUser, depth) {
-  const regexScripts = state.card.data.extensions?.regex_scripts || [];
-  return runRegexPipeline(String(text ?? ''), regexScripts, { plane: 'display', placement: isUser ? 1 : 2, depth }).text;
+  const list = state.thPreview?.regexes || state.card.data.extensions?.regex_scripts || [];
+  return runRegexPipeline(String(text ?? ''), list, { plane: 'display', placement: isUser ? 1 : 2, depth }).text;
 }
 
-async function renderThPreview(outEl) {
+async function renderThPreview(outEl, screen, text, regexes) {
   const token = (state.thPreviewToken = (state.thPreviewToken || 0) + 1);
   const wrap = document.createElement('div');
   wrap.className = 'st-iframe-wrap th-st-wrap';
@@ -608,18 +684,22 @@ async function renderThPreview(outEl) {
   }
   if (token !== state.thPreviewToken) return;
   const d = state.card.data;
-  const messages = thPreviewMessages();
-  const display = messages.map((m, i) => thPreviewRegex(m.swipes[m.swipe_id], m.is_user, messages.length - 1 - i));
+  const messages = screenMessages(screen, text);
   const channel = `thp-${Math.random().toString(36).slice(2)}`;
-  const built = buildStChatSrcdoc({ channel, messages, display, scripts: d.extensions?.tavern_helper?.scripts || [], statData: state.liveStatData, characterVars: d.extensions?.tavern_helper?.variables || {}, charName: d.name || 'Char', userName: 'User', libsText, cardData: d });
+  const tp = (state.thPreview = { channel, iframe: null, regexes, screen, errors: [], netfails: [], logs: 0, varsChanged: 0, ready: false, waiters: [], probes: new Map() });
+  const display = messages.map((m, i) => thPreviewRegex(m.swipes[m.swipe_id], m.is_user, messages.length - 1 - i));
+  const built = buildStChatSrcdoc({ channel, messages, display, scripts: d.extensions?.tavern_helper?.scripts || [], statData: state.liveStatData, characterVars: d.extensions?.tavern_helper?.variables || {}, charName: d.name || 'Char', userName: 'User', libsText, cardData: d, mvu: state.screens?.hasMvu });
   const iframe = document.createElement('iframe');
+  iframe.title = `Xem thử: ${screen.name}`;
   // allow-same-origin + URL data: → origin riêng (không phải của app), iframe script con cùng origin với nó
   iframe.setAttribute('sandbox', 'allow-scripts allow-same-origin allow-forms allow-modals allow-popups');
   wrap.innerHTML = '';
   wrap.appendChild(iframe);
-  state.thPreview = { channel, iframe, html: built.html, scripts: built.scripts, buttons: built.buttons, errors: 0 };
+  Object.assign(tp, { iframe, html: built.html, scripts: built.scripts, buttons: built.buttons });
   iframe.src = stBootUrl(channel);
 }
+
+const postToPreview = (tp, data) => tp?.iframe?.contentWindow?.postMessage({ __thHost: tp.channel, ...data }, '*');
 
 /** Chẩn đoán từ console: await window.__thInspect('.mes_text') */
 window.__thInspect = (selector, max) =>
@@ -627,30 +707,35 @@ window.__thInspect = (selector, max) =>
     const tp = state.thPreview;
     if (!tp) return resolve(null);
     state.thPreviewInspect = null;
-    tp.iframe.contentWindow.postMessage({ __thHost: tp.channel, type: 'inspect', selector, max }, '*');
+    postToPreview(tp, { type: 'inspect', selector, max });
     setTimeout(() => resolve(state.thPreviewInspect), 400);
   });
 
 function onThPreviewMessage(event) {
   const tp = state.thPreview;
   const msg = event.data;
-  if (!tp || !msg || event.source !== tp.iframe.contentWindow) return false;
+  if (!tp?.iframe || !msg || event.source !== tp.iframe.contentWindow) return false;
   if (msg.__stBootReady === tp.channel) {
     tp.iframe.contentWindow.postMessage({ __stBoot: tp.channel, html: tp.html }, '*');
     return true;
   }
+  if (msg.__stStudioBridge && msg.type === 'log' && msg.payload?.level === 'error') tp.errors.push({ message: String(msg.payload.msg || ''), script: 'khối html' });
   if (msg.__thRun !== tp.channel) return false;
   const p = msg.payload || {};
-  const reply = (data) => tp.iframe.contentWindow?.postMessage({ __thHost: tp.channel, ...data }, '*');
+  const reply = (data) => postToPreview(tp, data);
   if (msg.type === 'scripts') {
     reply({ type: 'scripts', scripts: tp.scripts });
-    addBridgeLog('info', `Trang ST giả: chạy ${tp.scripts.length} script Tavern Helper${tp.buttons.length ? ` · nút: ${tp.buttons.join(', ')}` : ''}`);
+    if (tp.scripts.length) addBridgeLog('info', `Trang ST giả: chạy ${tp.scripts.length} script Tavern Helper${tp.buttons.length ? ` · nút: ${tp.buttons.join(', ')}` : ''}`);
   } else if (msg.type === 'digest') {
     // trang ST giả không có crypto.subtle (không phải secure context) → app tính hộ
     Promise.resolve()
       .then(() => crypto.subtle.digest(p.alg || 'SHA-256', p.data))
       .then((data) => reply({ type: 'digested', req: p.req, data }))
       .catch((err) => reply({ type: 'digested', req: p.req, error: String(err?.message || err) }));
+  } else if (msg.type === 'ask') {
+    answerPreviewAsk(p)
+      .then((data) => reply({ type: 'answer', req: p.req, data }))
+      .catch((err) => reply({ type: 'answer', req: p.req, error: String(err?.message || err) }));
   } else if (msg.type === 'regex') {
     reply({ type: 'regexed', req: p.req, text: thPreviewRegex(p.text, p.is_user, p.depth || 0) });
   } else if (msg.type === 'fence') {
@@ -660,19 +745,220 @@ function onThPreviewMessage(event) {
     reply({ type: 'fenceDoc', key: p.key, srcdoc: buildInteractiveIframeSrcdoc(p.html, state.liveStatData, bridgeId, bind) });
   } else if (msg.type === 'vars') {
     state.liveStatData = deepClone(p.stat_data || {});
+    tp.varsChanged++;
     renderLiveVarsBox();
-    addBridgeLog('ok', 'Script Tavern Helper cập nhật biến');
+    if (tp.ready) addBridgeLog('ok', 'Biến vừa thay đổi');
+  } else if (msg.type === 'netfail') {
+    let host = p.url;
+    try {
+      host = new URL(p.url).host;
+    } catch {
+      /* giữ nguyên */
+    }
+    const isAsset = /\.(?:png|jpe?g|gif|webp|svg|avif|mp3|ogg|wav|m4a|mp4|webm|woff2?|ttf|otf)(?:[?#]|$)/i.test(p.url) || /fonts\.(?:googleapis|gstatic)\.com/.test(host);
+    if (!tp.netfails.some((x) => x.url === p.url)) {
+      tp.netfails.push({ url: p.url, host, isAsset, status: p.status });
+      if (tp.netfails.length <= 12) addBridgeLog(isAsset ? 'info' : 'err', `Không tải được ${p.url}${p.status ? ` (mã ${p.status})` : ''}`);
+    }
   } else if (msg.type === 'error') {
-    if (tp.errors++ > 40) return true;
+    tp.errors.push(p);
+    if (tp.errors.length > 40) return true;
     addBridgeLog('err', `${p.script ? `[${p.script}${p.line ? ` · dòng ${p.line}` : ''}] ` : ''}${p.name || 'Error'}: ${p.message}`);
   } else if (msg.type === 'log') {
-    if (/error|warn|toast/.test(p.level || '')) addBridgeLog(/error/.test(p.level) ? 'err' : 'info', `${p.script ? `[${p.script}] ` : ''}${p.level}: ${p.msg}`);
+    tp.logs++;
+    if (p.level === 'slash') addBridgeLog('ok', `Lệnh: ${p.msg}`);
+    else if (/error|warn|toast/.test(p.level || '')) addBridgeLog(/error/.test(p.level) ? 'err' : 'info', `${p.script ? `[${p.script}] ` : ''}${p.level}: ${p.msg}`);
+  } else if (msg.type === 'lostcss') {
+    const owners = tp.scripts.filter((s) => s.code.includes(p.mark)).map((s) => `"${s.name}"`);
+    const message = `CSS "${p.mark}" (${Math.round(p.size / 1024)} KB) vừa gắn đã bị gỡ mất, giao diện dùng nó sẽ trơ khung${owners.length > 1 ? `. Các script cùng đụng tới CSS này: ${owners.join(', ')}` : ''}`;
+    tp.errors.push({ message });
+    addBridgeLog('err', message);
+  } else if (msg.type === 'opened') {
+    addBridgeLog('ok', `Đã bấm "${p.label}" để mở bảng chiến đấu`);
+  } else if (msg.type === 'unbound') {
+    tp.unbound = `Không có code nào nhận nút "${p.name}"${p.waiting?.length ? `. Code đang chờ nút tên ${p.waiting.map((n) => `"${n}"`).join(', ')}` : ''}`;
+    addBridgeLog('err', tp.unbound);
   } else if (msg.type === 'inspect') {
     state.thPreviewInspect = p;
+  } else if (msg.type === 'probe') {
+    tp.probes.get(p.req)?.(p.data);
+    tp.probes.delete(p.req);
   } else if (msg.type === 'ready') {
-    addBridgeLog('ok', `Trang ST giả sẵn sàng (${p.messages} tin nhắn, ${p.scripts} script) — bấm thử giao diện bên trái`);
+    tp.ready = true;
+    if (tp.screen.kind === 'button' && !state.screenTest) setTimeout(() => postToPreview(tp, { type: 'press', name: tp.screen.button }), 150);
+    if (tp.screen.battle) postToPreview(tp, { type: 'openBattle' });
+    tp.waiters.splice(0).forEach((fn) => fn());
   }
   return true;
+}
+
+/** Trang ST giả hỏi app: chạy MVU trên một đoạn text, hoặc xin câu trả lời của AI giả. */
+async function answerPreviewAsk(p) {
+  if (p.kind === 'mvu') {
+    const res = applyUpdateVariableBlock(p.text, p.stat, { schemaTree: currentSchemaTree() });
+    return {
+      stat: res.nextData,
+      errors: res.errors,
+      ops: res.appliedOps.map((o) => ({ type: o.op === 'remove' ? 'delete' : o.op === 'delta' ? 'add' : o.op === 'insert' ? 'insert' : 'set', path: String(o.path).replace(/^\//, '').split('/').map((k) => k.replace(/~1/g, '/').replace(/~0/g, '~')).join('.'), before: o.oldVal, value: o.newVal })),
+    };
+  }
+  if (p.kind === 'reply') {
+    if (state.fakeReply === 'ask') return { text: await askForReply({ title: 'AI giả sắp trả lời. Dán câu trả lời muốn thử.', prompt: p.prompt }) };
+    const s = getScreens().find((x) => x.id === state.fakeReply);
+    return { text: s?.variants?.length ? s.variants[0].text : state.screens.baseText };
+  }
+  if (p.kind === 'generate') {
+    if (state.screenTest) return { text: null };
+    return { text: await askForReply({ title: `${p.script ? `Script "${p.script}"` : 'Giao diện'} vừa gọi AI (${p.fn}). Nhập câu trả lời giả để thử tiếp.`, prompt: p.prompt }) };
+  }
+  throw new Error(`Không hiểu yêu cầu ${p.kind}`);
+}
+
+let aiAskDone = null;
+function askForReply({ title, prompt }) {
+  hideAiAsk(null);
+  $('#ai-ask-title').textContent = title;
+  $('#ai-ask-prompt').textContent = prompt || '';
+  $('#ai-ask-prompt-wrap').hidden = !prompt;
+  $('#ai-ask').hidden = false;
+  $('#ai-ask-text').value = state.lastFakeReply || '';
+  $('#ai-ask-text').focus();
+  return new Promise((resolve) => {
+    aiAskDone = resolve;
+  });
+}
+function hideAiAsk(answer) {
+  $('#ai-ask').hidden = true;
+  const done = aiAskDone;
+  aiAskDone = null;
+  done?.(answer);
+}
+
+/* ---------- Thử hết màn hình ---------- */
+
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function probePreview(tp) {
+  return new Promise((resolve) => {
+    const req = Math.random().toString(36).slice(2);
+    tp.probes.set(req, resolve);
+    postToPreview(tp, { type: 'probe', req });
+    setTimeout(() => resolve(null), 3000);
+  });
+}
+
+/** Máy chủ của các thư viện mà giao diện này import tĩnh nhưng không tải được. */
+async function unreachableImports(screen) {
+  const code = String(state.card.data.extensions?.regex_scripts?.[screen.regex]?.replaceString || '');
+  const urls = [...new Set([...code.matchAll(/\bimport\s*(?:[\w*{}\s,$]+?\s*from\s*)?["'](https?:\/\/[^"'\s]+)["']/g)].map((m) => m[1]))].slice(0, 8);
+  const failed = await Promise.all(urls.map((u) => fetch(u, { mode: 'no-cors', signal: AbortSignal.timeout(5000) }).then(() => null, () => new URL(u).host)));
+  return [...new Set(failed.filter(Boolean))];
+}
+
+/** Mở màn, chờ dựng xong, xem có vẽ ra gì không. */
+async function checkScreen(screen) {
+  selectScreen(screen.id, 0);
+  for (let i = 0; i < 40 && !state.thPreview?.iframe; i++) await wait(50);
+  const tp = state.thPreview;
+  if (!tp?.iframe) return { status: 'err', note: 'Không dựng được khung xem', errors: [], net: [] };
+  if (!tp.ready) await Promise.race([new Promise((r) => tp.waiters.push(r)), wait(20000)]);
+  if (!tp.ready) return { status: 'err', note: 'Script chạy quá 20 giây chưa xong', errors: tp.errors, net: tp.netfails };
+  await wait(900);
+  let pressed = null;
+  if (screen.kind === 'button') {
+    const a = await probePreview(tp);
+    const seenBefore = tp.logs + tp.varsChanged;
+    postToPreview(tp, { type: 'press', name: screen.button });
+    await wait(1100);
+    const b = await probePreview(tp);
+    pressed = a && b && (a.sig !== b.sig || tp.logs + tp.varsChanged !== seenBefore);
+  }
+  const m = await probePreview(tp);
+  const errors = tp.errors;
+  const net = tp.netfails.filter((x) => !x.isAsset);
+  // script tải từ mạng bị hỏng thì nút của nó cũng không có code nhận
+  if (tp.unbound && !net.length) return { status: 'err', note: tp.unbound, errors, net };
+  const firstErr = errors[0] ? `${errors[0].script ? `${errors[0].script}: ` : ''}${errors[0].message}`.slice(0, 160) : '';
+  const hosts = [...new Set(net.map((x) => x.host))].join(', ');
+  if (!m || m.error) return { status: 'err', note: m?.error || 'Khung xem không phản hồi', errors, net };
+  const blankFrame = m.frames.find((f) => !f.text && !f.media && !f.controls);
+  const nothing = screen.kind === 'button' ? !pressed : m.frames.length ? !!blankFrame : !m.mes.text && !m.mes.media && !m.mes.controls && m.overlays < 3;
+  if (nothing) {
+    // trình duyệt không báo địa chỉ nào hỏng khi lệnh import đầu file không tải được → thử lại từng địa chỉ
+    const missing = await unreachableImports(screen);
+    if (missing.length) return { status: 'net', note: `Không tải được thư viện từ ${missing.join(', ')}`, errors, net };
+    if (net.length) return { status: 'net', note: `Không tải được từ ${hosts}`, errors, net };
+    if (firstErr) return { status: 'err', note: firstErr, errors, net };
+    return { status: 'empty', note: screen.kind === 'button' ? 'Bấm nút không thấy gì thay đổi' : 'Không vẽ ra gì', errors, net };
+  }
+  // giao diện nằm hẳn trên mạng: tải hỏng thì khung chỉ còn dòng báo lỗi của chính nó
+  const shown = [m.mes.text, ...m.frames.map((f) => f.text)].join(' ');
+  if (screen.remote?.length && shown.length < 600 && (net.some((x) => screen.remote.includes(x.host)) || /thất bại|không tải được|failed|failure|失败/i.test(shown))) return { status: 'net', note: `Không tải được từ ${screen.remote.join(', ')}`, errors, net };
+  if (net.length) return { status: 'net', note: `Một phần không tải được từ ${hosts}`, errors, net };
+  if (firstErr) return { status: 'warn', note: firstErr, errors, net };
+  return { status: 'ok', note: '', errors, net };
+}
+
+/** Lỗi lặp lại ở gần như mọi màn là lỗi chung của card, gom lại một chỗ thay vì gắn cho từng màn. */
+function splitCommonProblems(results) {
+  const ids = Object.keys(results);
+  const common = [];
+  if (ids.length < 3) return common;
+  const seenIn = new Map();
+  for (const id of ids) {
+    const r = results[id];
+    const keys = new Set([...r.errors.map((e) => `e|${e.script ? `${e.script}: ` : ''}${e.message}`), ...r.net.map((n) => `n|${n.host}`)]);
+    for (const k of keys) seenIn.set(k, (seenIn.get(k) || 0) + 1);
+  }
+  const shared = new Set([...seenIn].filter(([, n]) => n >= Math.max(3, ids.length * 0.7)).map(([k]) => k));
+  for (const k of shared) common.push(k.startsWith('n|') ? `Màn nào cũng có phần không tải được từ ${k.slice(2)}` : `Lỗi ở mọi màn: ${k.slice(2, 260)}`);
+  for (const id of ids) {
+    const r = results[id];
+    if (r.status !== 'warn' && !(r.status === 'net' && r.note.startsWith('Một phần'))) continue;
+    const e = r.errors.find((x) => !shared.has(`e|${x.script ? `${x.script}: ` : ''}${x.message}`));
+    const n = r.net.filter((x) => !shared.has(`n|${x.host}`));
+    if (n.length) continue;
+    if (e) Object.assign(r, { status: 'warn', note: `${e.script ? `${e.script}: ` : ''}${e.message}`.slice(0, 160) });
+    else Object.assign(r, { status: 'ok', note: '' });
+  }
+  return common;
+}
+
+async function testAllScreens() {
+  if (state.screenTest) {
+    state.screenTest.stop = true;
+    return;
+  }
+  const card = state.card;
+  $('#chk-th-preview').checked = true;
+  const back = currentScreen().id;
+  const list = getScreens().filter((s) => s.kind !== 'custom');
+  const run = (state.screenTest = { done: 0, total: list.length, stop: false });
+  state.screenResults = {};
+  state.screenCommon = [];
+  for (const s of list) {
+    if (run.stop || state.card !== card || state.tab !== 'preview') break;
+    state.screenResults[s.id] = { status: 'run' };
+    const r = await checkScreen(s);
+    if (state.card !== card) break;
+    state.screenResults[s.id] = r;
+    run.done++;
+  }
+  state.screenTest = null;
+  if (state.card !== card) return;
+  for (const [id, r] of Object.entries(state.screenResults)) if (r.status === 'run') delete state.screenResults[id];
+  state.screenCommon = splitCommonProblems(state.screenResults);
+  selectScreen(back);
+  const bad = Object.values(state.screenResults).filter((r) => r.status === 'err' || r.status === 'empty').length;
+  toast(run.stop ? 'Đã dừng thử màn hình.' : bad ? `Đã thử ${run.done} màn, ${bad} màn trống hoặc lỗi.` : `Đã thử ${run.done} màn, màn nào cũng vẽ được.`, bad ? 'warn' : 'ok');
+}
+
+function showInspectorPane(name) {
+  $$('#inspector-tabs .seg-btn').forEach((b) => {
+    b.classList.toggle('active', b.dataset.pane === name);
+    b.setAttribute('aria-selected', String(b.dataset.pane === name));
+  });
+  $$('.preview-inspector .inspector-section').forEach((el) => (el.hidden = el.dataset.pane !== name));
 }
 
 function renderLiveVarsBox() {
@@ -699,6 +985,9 @@ function addBridgeLog(level, message) {
 
 function renderBridgeLog() {
   const el = $('#bridge-log');
+  const errs = state.bridgeLogs.filter((x) => x.level === 'err').length;
+  $('#log-err-count').hidden = !errs;
+  $('#log-err-count').textContent = `${errs} lỗi`;
   if (!state.bridgeLogs.length) {
     el.innerHTML = '<div class="empty-muted">Chưa có tương tác từ giao diện...</div>';
     return;
@@ -724,7 +1013,7 @@ window.addEventListener('message', (event) => {
     const tp = state.thPreview;
     if (tp) tp.iframe.contentWindow?.postMessage({ __thHost: tp.channel, type: 'setVars', stat_data: state.liveStatData }, '*');
   } else if (msg.type === 'slash') {
-    addBridgeLog('ok', `triggerSlash: ${msg.payload.cmd}`);
+    addBridgeLog('ok', `Lệnh: ${msg.payload.cmd}`);
   } else if (msg.type === 'chat_op') {
     addBridgeLog('ok', `${msg.payload.api}(${msg.payload.count} tin nhắn)`);
   } else if (msg.type === 'log') {
@@ -3223,10 +3512,31 @@ function wireEvents() {
   });
   $('#btn-load-demo').addEventListener('click', () => adoptCard(normalizeCardData(createDemoCard()), { filename: '', demo: true }));
 
-  $('#preview-source-select').addEventListener('change', (e) => {
-    state.selectedPreviewSource = e.target.value;
-    renderPreview();
+  $('#preview-source-select').addEventListener('change', (e) => selectScreen(e.target.value));
+  $('#btn-screen-prev').addEventListener('click', () => stepScreen(-1));
+  $('#btn-screen-next').addEventListener('click', () => stepScreen(1));
+  $('#screen-list').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-screen]');
+    if (b) selectScreen(b.dataset.screen);
   });
+  $('#screen-note').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-variant]');
+    if (!b) return;
+    const s = currentScreen();
+    selectScreen(s.id, (variantIndex(s) + Number(b.dataset.variant) + s.variants.length) % s.variants.length);
+  });
+  $('#btn-test-screens').addEventListener('click', testAllScreens);
+  $('#fake-reply-select').addEventListener('change', (e) => (state.fakeReply = e.target.value));
+  $('#inspector-tabs').addEventListener('click', (e) => {
+    const b = e.target.closest('[data-pane]');
+    if (b) showInspectorPane(b.dataset.pane);
+  });
+  $('#ai-ask').addEventListener('submit', (e) => {
+    e.preventDefault();
+    state.lastFakeReply = $('#ai-ask-text').value;
+    hideAiAsk(state.lastFakeReply);
+  });
+  $('#btn-ai-ask-skip').addEventListener('click', () => hideAiAsk(null));
   $('#chk-dompurify').addEventListener('change', renderPreview);
   $('#chk-th-preview').addEventListener('change', renderPreview);
   $('#btn-rerender-preview').addEventListener('click', renderPreview);
@@ -3234,16 +3544,13 @@ function wireEvents() {
     $('#preview-raw-drawer').hidden = !$('#preview-raw-drawer').hidden;
   });
   $('#btn-apply-preview-raw').addEventListener('click', () => {
-    setPreviewSourceText($('#preview-raw-textarea').value);
+    const inCard = setPreviewSourceText($('#preview-raw-textarea').value);
+    if (inCard) cardChanged();
     renderPreview();
-    if (state.selectedPreviewSource !== 'custom') cardChanged();
-    toast('Đã áp dụng.', 'ok');
+    toast(inCard ? 'Đã sửa trong card.' : 'Đã áp dụng cho bản xem thử, card không đổi.', 'ok');
   });
   $('#btn-insert-sample-msg').addEventListener('click', () => {
-    state.selectedPreviewSource = 'custom';
-    $('#preview-source-select').value = 'custom';
-    $('#preview-raw-textarea').value = state.customPreviewMessage;
-    renderPreview();
+    selectScreen('custom');
   });
   $$('#viewport-switcher .seg-btn').forEach((btn) =>
     btn.addEventListener('click', () => {
@@ -3255,8 +3562,8 @@ function wireEvents() {
   $('#btn-reset-live-vars').addEventListener('click', () => {
     const initRes = initializeVariablesFromCard(state.card);
     state.liveStatData = deepClone(initRes.statData);
-    renderLiveVarsBox();
-    renderPreview();
+    state.battleBackup = null;
+    selectScreen(currentScreen().id);
     toast('Đã đặt lại biến theo [initvar].', 'ok');
   });
   $('#btn-clear-bridge-log').addEventListener('click', () => {

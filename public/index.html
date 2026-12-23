@@ -24,6 +24,7 @@
     <symbol id="i-theme" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><path d="M12 3.500v17a8.500 8.500 0 0 0 0-17z" fill="currentColor"/></symbol>
     <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
     <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-prev" viewBox="0 0 24 24"><path d="M15 5.500 8.500 12 15 18.500"/></symbol>
     <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 5.500 15.500 12 9 18.500"/></symbol>
     <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
     <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.500 6.500a4.500 4.500 0 0 1 5.800-1.300L17.500 8l.5 2 2 .5 2.200-2.200a4.500 4.500 0 0 1-6.200 5.200L8.500 21 4 16.500l7.500-7.500a4.500 4.500 0 0 1 3-2.500z" transform="translate(-1 0)"/></symbol>
@@ -148,18 +149,20 @@
           <div class="preview-main">
             <div class="panel-toolbar">
               <div class="toolbar-group">
-                <label class="inline-label" for="preview-source-select">Đang xem</label>
-                <select id="preview-source-select" class="select-sm"></select>
+                <label class="inline-label" for="preview-source-select">Màn hình</label>
+                <button class="btn btn-xs btn-secondary" id="btn-screen-prev" title="Màn trước" aria-label="Màn trước"><svg class="icon" aria-hidden="true"><use href="#i-prev"/></svg></button>
+                <select id="preview-source-select" class="select-sm" aria-label="Màn hình"></select>
+                <button class="btn btn-xs btn-secondary" id="btn-screen-next" title="Màn sau" aria-label="Màn sau"><svg class="icon" aria-hidden="true"><use href="#i-chevron"/></svg></button>
                 <button class="btn btn-xs btn-secondary" id="btn-edit-preview-source"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg>Sửa nội dung</button>
               </div>
               <div class="toolbar-group">
-                <label class="toggle-chip" title="SillyTavern lọc bỏ HTML nguy hiểm bằng DOMPurify. Tắt để xem nội dung chưa lọc.">
+                <label class="toggle-chip" id="dompurify-chip" title="SillyTavern lọc bỏ HTML nguy hiểm bằng DOMPurify. Tắt để xem nội dung chưa lọc.">
                   <input type="checkbox" id="chk-dompurify" checked />
                   <span>Lọc HTML như ST</span>
                 </label>
-                <label class="toggle-chip" id="th-preview-chip" title="Hiển thị như SillyTavern (regex → markdown → DOMPurify) và chạy mọi script Tavern Helper đang bật trên trang ST giả — dùng cho màn mở đầu / giao diện do script TH dựng">
+                <label class="toggle-chip" id="th-preview-chip" title="Dựng khung chat như SillyTavern, chạy mọi script Tavern Helper đang bật, gửi tin được. Tắt để chỉ xem nội dung sau regex.">
                   <input type="checkbox" id="chk-th-preview" checked />
-                  <span>Chạy script</span>
+                  <span>Chạy như SillyTavern</span>
                 </label>
                 <div class="segmented" id="viewport-switcher">
                   <button class="seg-btn active" data-vp="desktop" title="Máy tính" aria-label="Máy tính"><svg class="icon" aria-hidden="true"><use href="#i-desktop"/></svg></button>
@@ -170,8 +173,8 @@
               </div>
             </div>
 
-            <!-- Quick 1-click UI/HUD Switcher Bar (StarterUI vs In-game MVU-Zod Status HUD) -->
-            <div class="entry-summary-pills" id="preview-hud-bar" hidden></div>
+            <!-- Mẫu đang xem: lấy từ đâu, chuyển mẫu, biến đang đặt thử -->
+            <div class="screen-note" id="screen-note" hidden></div>
 
             <!-- Inline source editor (collapsible) -->
             <div class="collapsible-editor" id="preview-raw-drawer" hidden>
@@ -184,6 +187,18 @@
               </div>
               <textarea id="preview-raw-textarea" class="code-textarea" rows="8"></textarea>
             </div>
+
+            <!-- Script gọi AI: nhập câu trả lời giả -->
+            <form class="ai-ask" id="ai-ask" hidden>
+              <div class="ai-ask-title" id="ai-ask-title"></div>
+              <details id="ai-ask-prompt-wrap"><summary>Xem lời nhắc script gửi cho AI</summary><pre class="json-viewer" id="ai-ask-prompt"></pre></details>
+              <label class="inline-label" for="ai-ask-text">Câu trả lời giả của AI</label>
+              <textarea id="ai-ask-text" class="code-textarea" rows="5"></textarea>
+              <div class="toolbar-group">
+                <button type="submit" class="btn btn-xs btn-primary">Trả lời</button>
+                <button type="button" class="btn btn-xs btn-secondary" id="btn-ai-ask-skip">Bỏ qua</button>
+              </div>
+            </form>
 
             <!-- Warnings bar -->
             <div id="preview-warnings" class="alert-stack"></div>
@@ -203,9 +218,29 @@
             </div>
           </div>
 
-          <!-- Right Sidebar: Clean Live Variable & Bridge Inspector -->
+          <!-- Cột phải: danh sách màn hình, biến, nhật ký, regex -->
           <aside class="preview-inspector">
-            <div class="inspector-section">
+            <div class="segmented inspector-tabs" id="inspector-tabs" role="tablist">
+              <button class="seg-btn active" role="tab" data-pane="screens">Màn hình</button>
+              <button class="seg-btn" role="tab" data-pane="vars">Biến</button>
+              <button class="seg-btn" role="tab" data-pane="log">Nhật ký<span class="tab-count" id="log-err-count" hidden></span></button>
+              <button class="seg-btn" role="tab" data-pane="regex">Regex</button>
+            </div>
+
+            <div class="inspector-section" data-pane="screens">
+              <div class="screen-tools">
+                <button class="btn btn-xs btn-primary" id="btn-test-screens">Thử hết màn hình</button>
+                <span class="hint-text" id="screen-summary"></span>
+              </div>
+              <div id="screen-common" class="alert-stack"></div>
+              <div id="screen-list" class="screen-list"></div>
+              <div class="fake-ai">
+                <label class="inline-label" for="fake-reply-select">Khi gửi tin, AI giả trả lời bằng</label>
+                <select id="fake-reply-select" class="select-sm"></select>
+              </div>
+            </div>
+
+            <div class="inspector-section" data-pane="vars" hidden>
               <div class="section-head">
                 <h3>Biến hiện tại</h3>
                 <div class="toolbar-group">
@@ -221,7 +256,7 @@
               <pre class="json-viewer" id="live-vars-preview" hidden>{}</pre>
             </div>
 
-            <div class="inspector-section">
+            <div class="inspector-section" data-pane="log" hidden>
               <div class="section-head">
                 <h3>Nhật ký</h3>
                 <button class="btn btn-xs btn-ghost" id="btn-clear-bridge-log">Xóa</button>
@@ -231,7 +266,7 @@
               </div>
             </div>
 
-            <div class="inspector-section">
+            <div class="inspector-section" data-pane="regex" hidden>
               <div class="section-head">
                 <h3>Regex đã chạy</h3>
               </div>

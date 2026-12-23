@@ -156,8 +156,17 @@ export function stHostMain(cfg) {
   const renderedEvent = (i) => {
     const ev = window.tavern_events || {};
     const m = shim.chat[i];
-    if (!m) return;
-    window.eventEmit(m.is_user ? ev.USER_MESSAGE_RENDERED : ev.CHARACTER_MESSAGE_RENDERED, i);
+    if (!m) return undefined;
+    return window.eventEmit(m.is_user ? ev.USER_MESSAGE_RENDERED : ev.CHARACTER_MESSAGE_RENDERED, i);
+  };
+  /** Tin cuối đổi → ST chuyển class last_mes (script hay bám vào class này). */
+  const markLast = () => {
+    const last = shim.chat.length - 1;
+    for (const el of chatEl.querySelectorAll('.mes')) el.classList.toggle('last_mes', Number(el.getAttribute('mesid')) === last);
+  };
+  const scrollToLast = () => {
+    const el = mesEl(shim.chat.length - 1);
+    if (el && shim.chat.length > 1) chatEl.scrollTop = el.offsetTop - chatEl.offsetTop;
   };
 
   // app chạy regex (nằm ngoài iframe) rồi trả text hiển thị
@@ -173,23 +182,53 @@ export function stHostMain(cfg) {
     });
 
   const rerender = async (ids) => {
-    const all = !ids;
-    const list = all ? shim.chat.map((_m, i) => i) : ids;
+    // tin nhắn thêm/bớt giữa chat → số thứ tự lệch, vẽ lại cả khung như ST
+    const all = !ids || [...chatEl.querySelectorAll('.mes')].some((el) => Number(el.getAttribute('mesid')) >= shim.chat.length);
+    const list = all ? shim.chat.map((_m, i) => i) : ids.filter((i) => shim.chat[i]);
     const texts = await Promise.all(list.map(regexed));
+    let added = false;
     if (all) chatEl.innerHTML = '';
     list.forEach((i, k) => {
       const el = buildMes(i, format(texts[k]));
       const old = mesEl(i);
       if (old && !all) old.replaceWith(el);
-      else chatEl.appendChild(el);
+      else {
+        chatEl.appendChild(el);
+        added = true;
+      }
     });
-    list.forEach(renderedEvent);
+    markLast();
+    if (added && !all) scrollToLast();
+    for (const i of list) await renderedEvent(i);
   };
 
-  window.__stHost = { format, rerender };
+  /* ---- nút script (thanh công cụ của TH); script đổi nút lúc chạy thì vẽ lại ---- */
+  const btnBox = document.getElementById('th-buttons');
+  const btnMap = new Map(Object.entries(cfg.scriptButtons || {}));
+  const drawButtons = () => {
+    const names = [...new Set([...btnMap.values()].flat().filter((b) => b && b.name && b.visible !== false).map((b) => b.name))];
+    btnBox.innerHTML = names.map((n) => `<button class="menu_button" data-btn="${esc(n)}">${esc(n)}</button>`).join('');
+  };
+  const setButtons = (id, list) => {
+    btnMap.set(String(id), list || []);
+    drawButtons();
+  };
+  const press = (name) => {
+    const bound = window.__thCore.boundButtons();
+    if (!bound.includes(name)) send('unbound', { name, waiting: bound.filter((n) => !btnBox.querySelector(`[data-btn="${CSS.escape(n)}"]`)) });
+    return window.eventEmit(`__btn_${name}`);
+  };
+  btnBox.addEventListener('click', (e) => {
+    const b = e.target.closest && e.target.closest('[data-btn]');
+    if (b) press(b.dataset.btn);
+  });
+
+  window.__stHost = { format, rerender, setButtons };
 
   // lần đầu: text đã qua regex do app gửi sẵn → dựng ngay, trước khi script chạy
   (cfg.display || []).forEach((t, i) => chatEl.appendChild(buildMes(i, format(t))));
+  drawButtons();
+  scrollToLast();
 
   // vuốt đổi trang (swipe) tin nhắn
   chatEl.addEventListener('click', async (e) => {
@@ -202,14 +241,91 @@ export function stHostMain(cfg) {
     if (next < 0 || next >= m.swipes.length) return;
     m.swipe_id = next;
     m.mes = m.swipes[next];
+    window.__thCore.notifyVars();
     await rerender([i]);
     window.eventEmit((window.tavern_events || {}).MESSAGE_SWIPED, i);
   });
 
-  // nút script (thanh công cụ của TH)
-  for (const b of document.querySelectorAll('#th-buttons [data-btn]')) {
-    b.addEventListener('click', () => window.eventEmit(`__btn_${b.dataset.btn}`));
-  }
+  // ô nhập và nút gửi của ST: gửi tin → AI giả trả lời
+  const box = document.getElementById('send_textarea');
+  const sendBox = async () => {
+    const text = box.value;
+    box.value = '';
+    box.dispatchEvent(new Event('input', { bubbles: true }));
+    if (/^\s*\//.test(text)) {
+      await window.triggerSlash(text.trim());
+      return;
+    }
+    if (text.trim()) await window.__thCore.sendUser(text);
+    await window.__thCore.reply();
+  };
+  document.getElementById('send_but').addEventListener('click', sendBox);
+  box.addEventListener('keydown', (e) => {
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    e.preventDefault();
+    document.getElementById('send_but').click();
+  });
+
+  /* ---- đo xem màn hình có vẽ ra gì không (cho "Thử hết màn hình") ---- */
+  const seen = (el) => {
+    const r = el.getBoundingClientRect();
+    if (r.width < 3 || r.height < 3) return false;
+    const st = el.ownerDocument.defaultView.getComputedStyle(el);
+    return st.visibility !== 'hidden' && st.display !== 'none' && Number(st.opacity) > 0.02;
+  };
+  const measure = (root) => ({
+    text: (root.innerText || '').replace(/\s+/g, ' ').trim(),
+    media: [...root.querySelectorAll('img,canvas,video,svg')].filter(seen).length,
+    controls: [...root.querySelectorAll('button,input,select,textarea,[role="button"],a[href]')].filter(seen).length,
+  });
+  const probe = () => {
+    const mes = mesEl(shim.chat.length - 1) || chatEl;
+    const frames = [...mes.querySelectorAll('iframe')].map((f) => {
+      try {
+        return { ...measure(f.contentDocument.body), h: f.offsetHeight };
+      } catch {
+        return { text: '', media: 0, controls: 0, h: f.offsetHeight, closed: true };
+      }
+    });
+    // giao diện do script gắn thẳng vào trang ST (cửa sổ nổi, thanh dưới cùng…)
+    const outside = [...document.body.children].filter((el) => el.id !== 'sheld' && !/^(SCRIPT|STYLE|LINK|TEMPLATE)$/.test(el.tagName) && !el.classList.contains('th-script-frame'));
+    const overlays = outside.flatMap((el) => [el, ...el.querySelectorAll('*')]).filter(seen);
+    const text = mes.querySelector('.mes_text') || mes;
+    const all = outside.map((el) => el.innerText || '').join(' ') + (document.getElementById('sheld').innerText || '');
+    let sig = overlays.length * 31 + document.body.querySelectorAll('*').length;
+    for (let i = 0; i < all.length; i++) sig = (sig * 33 + all.charCodeAt(i)) >>> 0;
+    return { mes: { ...measure(text), html: text.innerHTML.length }, frames, overlays: overlays.length, sig };
+  };
+
+  /** Bấm nút báo chiến đấu (hoặc thẻ "Chiến đấu") của thanh trạng thái, trong trang lẫn trong khối html. */
+  const FIGHTING = /đang\s*(?:giao\s*chiến|chiến\s*đấu|giao\s*phong)|in\s*(?:combat|battle)|战斗中|交战中/i;
+  const FIGHT_TAB = /^[^\p{L}]*(?:chiến\s*đấu|giao\s*chiến|giao\s*phong|chiến\s*cục|combat|battle|战斗)[^\p{L}]*$/iu;
+  const findBattleButton = () => {
+    const docs = [document];
+    for (const f of document.querySelectorAll('iframe.th-code-iframe')) {
+      try {
+        if (f.contentDocument) docs.push(f.contentDocument);
+      } catch {
+        /* khung khác origin */
+      }
+    }
+    const labelOf = (el) => (el.innerText || el.textContent || el.title || el.getAttribute('aria-label') || '').replace(/\s+/g, ' ').trim();
+    const usable = docs.flatMap((d) => [...d.querySelectorAll('button,a,[role="button"],[role="tab"],[data-tab],span,div,i')]).filter((el) => {
+      if (el.closest('#th-buttons, #send_form textarea, .mes_block > .ch_name')) return false;
+      const t = labelOf(el);
+      if (!t || t.length > 60 || !(FIGHTING.test(t) || FIGHT_TAB.test(t))) return false;
+      return /^(?:BUTTON|A)$/.test(el.tagName) || el.getAttribute('role') || el.dataset.tab || el.ownerDocument.defaultView.getComputedStyle(el).cursor === 'pointer';
+    });
+    const el = usable.find((x) => FIGHTING.test(labelOf(x))) || usable.find((x) => FIGHT_TAB.test(labelOf(x)));
+    return el && { el, label: labelOf(el) };
+  };
+  const openBattle = (tries = 6) => {
+    const hit = findBattleButton();
+    if (hit) {
+      hit.el.click();
+      send('opened', { label: hit.label });
+    } else if (tries > 1) setTimeout(() => openBattle(tries - 1), 350);
+  };
 
   // tin từ app (regex xong, iframe khối html) và từ iframe con (cầu nối biến)
   window.addEventListener('message', (e) => {
@@ -218,6 +334,18 @@ export function stHostMain(cfg) {
       if (!d || d.__thHost !== cfg.channel) return;
       if (d.type === 'setVars') {
         if (window.__thCore) window.__thCore.setStat(d.stat_data);
+      } else if (d.type === 'press') {
+        Promise.resolve(press(d.name)).catch((err) => send('error', { name: 'Error', message: String(err && err.message) }));
+      } else if (d.type === 'openBattle') {
+        openBattle();
+      } else if (d.type === 'probe') {
+        let data;
+        try {
+          data = probe();
+        } catch (err) {
+          data = { error: String(err) };
+        }
+        send('probe', { req: d.req, data });
       } else if (d.type === 'scripts') {
         startScripts(Array.isArray(d.scripts) ? d.scripts : []);
       } else if (d.type === 'regexed' && pendingRegex.has(d.req)) {
@@ -256,9 +384,32 @@ export function stHostMain(cfg) {
   const PRE_B = ');</' + 'script></head><body>\n<script type="module">\n';
   const OFFSET = 2; // số dòng trước code của script trong srcdoc con
   let started = false;
+  /* CSS lớn vừa gắn vào trang rồi bị gỡ hẳn: thường do hai script cùng dọn một chỗ, giao diện dùng nó sẽ trơ khung */
+  const removedCss = [];
+  const cssMark = (el) => el.id || [...el.attributes].map((a) => a.name).find((n) => n.startsWith('data-')) || '';
+  new MutationObserver((list) => {
+    for (const m of list) for (const n of m.removedNodes) if (n.tagName === 'STYLE' && n.textContent.length > 4000) removedCss.push(n);
+  }).observe(document.head, { childList: true });
+  const reportLostCss = () => {
+    const now = [...document.querySelectorAll('style')];
+    const told = new Set();
+    for (const el of removedCss) {
+      const mark = cssMark(el);
+      if (!mark || told.has(mark) || el.isConnected || now.some((x) => cssMark(x) === mark || x.textContent === el.textContent)) continue;
+      told.add(mark);
+      send('lostcss', { mark, size: el.textContent.length });
+    }
+  };
   const finish = () => {
-    setTimeout(() => {
-      shim.chat.forEach((_m, i) => renderedEvent(i));
+    setTimeout(async () => {
+      // schema vừa điền giá trị mặc định vào biến → khối html đã vẽ trước đó phải đọc lại
+      if (shim.schemaChanged) {
+        const ids = [...chatEl.querySelectorAll('.mes')].filter((el) => el.querySelector('iframe.th-code-iframe')).map((el) => Number(el.getAttribute('mesid')));
+        if (ids.length) await rerender(ids);
+      }
+      for (let i = 0; i < shim.chat.length; i++) await renderedEvent(i);
+      scrollToLast();
+      reportLostCss();
       send('ready', { messages: shim.chat.length, scripts: cfg.scriptCount || 0 });
     }, 80);
   };
@@ -313,23 +464,36 @@ body{display:flex;flex-direction:column}
 .swipe_left,.swipe_right{position:absolute;bottom:6px;cursor:pointer;font-size:22px;opacity:.6;user-select:none;padding:0 8px}
 .swipe_left{right:44px}.swipe_right{right:10px}
 .swipe_left:hover,.swipe_right:hover{opacity:1}
-#send_form{border-top:1px solid rgba(255,255,255,.08);background:#17171b;padding:6px 10px;display:flex;flex-wrap:wrap;gap:6px;align-items:center;min-height:38px}
-#send_form .hint{opacity:.55;font-size:12px;margin-right:auto}
+#form_sheld{border-top:1px solid rgba(255,255,255,.08);background:#17171b;padding:6px 10px 8px}
 #th-buttons{display:flex;flex-wrap:wrap;gap:6px}
+#th-buttons:not(:empty){margin-bottom:6px}
+#send_form{display:flex;flex-direction:column}
+#nonQRFormItems{display:flex;gap:6px;align-items:flex-end}
+#leftSendForm,#rightSendForm{display:flex;align-items:center}
+#send_textarea{flex:1;min-width:0;resize:none;min-height:36px;max-height:140px;padding:8px 10px;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:#222228;color:inherit;font:inherit}
+#send_textarea:focus-visible{outline:2px solid var(--SmartThemeQuoteColor);outline-offset:-1px}
+#send_but{min-width:44px;height:36px;display:grid;place-items:center;cursor:pointer;border-radius:8px;border:1px solid rgba(255,255,255,.14);background:#2a2a31;color:inherit;font:inherit;font-size:13px;padding:0 12px}
+#send_but:hover{background:#34343d}
+#mes_stop{display:none}
 .menu_button{background:#2a2a31;color:inherit;border:1px solid rgba(255,255,255,.12);border-radius:6px;padding:4px 10px;cursor:pointer;font:inherit;font-size:13px}
 .menu_button:hover{background:#34343d}
 `;
 
 /**
  * @param {object} o
- * @param {Array<{name?:string,is_user?:boolean,mes?:string,swipes?:string[],swipe_id?:number}>} o.messages
+ * @param {Array<{name?:string,is_user?:boolean,mes?:string,swipes?:string[],swipe_id?:number,stats?:object[]}>} o.messages
  * @param {string[]} o.display  text từng tin (swipe hiện tại) đã qua regex hiển thị
  * @param {Array} o.scripts     cây tavern_helper.scripts của card
  * @param {string} o.libsText   nội dung vendor/th-libs.js (đã escape)
+ * @param {boolean} o.mvu       card dùng MVU → tin AI được cập nhật biến và chèn thanh trạng thái
  */
-export function buildStChatSrcdoc({ channel, messages, display, scripts, statData, characterVars, charName, userName, libsText, cardData }) {
+export function buildStChatSrcdoc({ channel, messages, display, scripts, statData, characterVars, charName, userName, libsText, cardData, mvu }) {
   const active = thScriptEntries(scripts || []).filter((e) => e.active && String(e.script.content || '').trim() && !isMvuFrameworkLoader(String(e.script.content)));
   const buttons = [];
+  const scriptButtons = {};
+  active.forEach((e, i) => {
+    if (e.script.button?.enabled !== false) scriptButtons[String(e.script.id ?? `script-${i}`)] = e.script.button?.buttons || [];
+  });
   for (const e of active) {
     if (e.script.button?.enabled === false) continue;
     for (const b of e.script.button?.buttons || []) if (b?.name && b.visible !== false && !buttons.includes(b.name)) buttons.push(b.name);
@@ -337,6 +501,9 @@ export function buildStChatSrcdoc({ channel, messages, display, scripts, statDat
   const cfg = {
     channel,
     shared: true,
+    live: true,
+    mvu: !!mvu,
+    scriptButtons,
     api: { version: TH_API.version, globals: TH_API.globals, tavern_events: TH_API.tavern_events, iframe_events: TH_API.iframe_events },
     script: { id: 'st-preview', name: 'Preview', info: '', buttons: [] },
     statData: statData || {},
@@ -357,7 +524,7 @@ export function buildStChatSrcdoc({ channel, messages, display, scripts, statDat
     `<script>window.__thRealParent = window.parent;${escapeInlineScript(`(${thShimMain.toString()})(${json}, ${zodToSchemaJson.toString()});`)}</script>`,
     '</head><body>',
     '<div id="sheld"><div id="chat"></div>',
-    `<div id="send_form"><span class="hint">Trang ST giả · ${active.length} script Tavern Helper đang chạy</span><div id="th-buttons">${buttons.map((b) => `<button class="menu_button" data-btn="${esc(b)}">${esc(b)}</button>`).join('')}</div></div></div>`,
+    `<div id="form_sheld"><div id="th-buttons">${buttons.map((b) => `<button class="menu_button" data-btn="${esc(b)}">${esc(b)}</button>`).join('')}</div><div id="send_form"><div id="nonQRFormItems"><div id="leftSendForm"></div><textarea id="send_textarea" rows="1" placeholder="Nhập tin nhắn, AI giả sẽ trả lời" aria-label="Tin nhắn"></textarea><div id="rightSendForm"><div id="mes_stop"></div><div id="send_but" class="interactable" role="button" tabindex="0" title="Gửi">Gửi</div></div></div></div></div></div>`,
     `<script>${escapeInlineScript(`(${stHostMain.toString()})(${json});`)}</script>`,
   ].join('\n');
   const html = `${head}\n</body></html>`;

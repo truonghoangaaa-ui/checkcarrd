@@ -334,6 +334,7 @@ export function zodToSchemaJson(schema) {
 /**
  * Nhúng vào iframe sandbox (allow-scripts, KHÔNG same-origin) trước code của script.
  * cfg: { channel, api, script:{id,name,info,buttons}, statData, characterVars, charName, userName, firstMes }
+ * cfg.live (chỉ trang ST giả của Xem thử): gửi tin, AI giả trả lời, lệnh / và cập nhật biến MVU chạy thật.
  */
 export function thShimMain(cfg, zodToSchemaJson) {
   const realParent = window.parent;
@@ -391,11 +392,37 @@ export function thShimMain(cfg, zodToSchemaJson) {
     }
   }
 
+  /* ---- hỏi app (chạy MVU, lấy câu trả lời của AI giả) và chờ trả lời ---- */
+  const live = !!cfg.live;
+  const asks = new Map();
+  let askSeq = 0;
+  const ask = (kind, payload, ms) =>
+    new Promise((resolve, reject) => {
+      const req = ++askSeq;
+      asks.set(req, { resolve, reject });
+      send('ask', { ...payload, req, kind });
+      if (ms) setTimeout(() => asks.delete(req) && reject(new Error(`Xem thử không trả lời kịp (${kind})`)), ms);
+    });
+  window.addEventListener('message', (e) => {
+    const d = e.data;
+    if (!d || d.__thHost !== cfg.channel || d.type !== 'answer' || !asks.has(d.req)) return;
+    const w = asks.get(d.req);
+    asks.delete(d.req);
+    if (d.error) w.reject(new Error(d.error));
+    else w.resolve(d.data);
+  });
+
   /* ---- biến theo scope ---- */
-  const stat = clone(cfg.statData || {});
+  // MVU thay {{user}}/{{char}} trong [initvar] trước khi đọc
+  const fillNames = (v) => {
+    if (typeof v === 'string') return v.replace(/\{\{user\}\}/gi, cfg.userName).replace(/\{\{char\}\}/gi, cfg.charName);
+    if (Array.isArray(v)) return v.map(fillNames);
+    return v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [fillNames(k), fillNames(x)])) : v;
+  };
+  const stat = live ? fillNames(cfg.statData || {}) : clone(cfg.statData || {});
   const vars = {
     chat: {},
-    message: { stat_data: clone(stat), display_data: clone(stat), delta_data: {} },
+    message: null, // = biến của tin nhắn cuối, gắn sau khi dựng chat
     global: {},
     character: clone(cfg.characterVars || {}),
     script: {},
@@ -405,6 +432,26 @@ export function thShimMain(cfg, zodToSchemaJson) {
   const scopeOf = (opt) => {
     const t = (opt && opt.type) || 'chat';
     return Object.prototype.hasOwnProperty.call(vars, t) ? t : 'chat';
+  };
+  // biến 'message' nằm trên từng tin nhắn (từng swipe) như ST; mặc định là tin cuối
+  const msgIndex = (opt) => {
+    const id = opt && opt.message_id;
+    return id === undefined || id === null || id === 'latest' ? lastId() : resolveId(id);
+  };
+  const readVars = (opt) => {
+    const sc = scopeOf(opt);
+    if (sc !== 'message') return vars[sc];
+    const m = chat[msgIndex(opt)];
+    return (m && m.variables[m.swipe_id]) || {};
+  };
+  const writeVars = (opt, v) => {
+    const sc = scopeOf(opt);
+    if (sc !== 'message') {
+      vars[sc] = v;
+      return;
+    }
+    const m = chat[msgIndex(opt)];
+    if (m) m.variables[m.swipe_id] = v;
   };
   const calls = {};
   const note = (name) => {
@@ -426,47 +473,48 @@ export function thShimMain(cfg, zodToSchemaJson) {
   };
 
   const api = {};
-  api.getVariables = (opt) => clone(vars[scopeOf(opt)]);
+  api.getVariables = (opt) => clone(readVars(opt));
   api.getAllVariables = () => merge(merge(merge(merge({}, vars.global), vars.character), vars.chat), vars.message);
   api.replaceVariables = (v, opt) => {
-    vars[scopeOf(opt)] = clone(v || {});
+    writeVars(opt, clone(v || {}));
     notifyVars();
   };
   api.updateVariablesWith = (fn, opt) => {
-    const sc = scopeOf(opt);
-    const r = fn(clone(vars[sc]));
-    if (r && typeof r.then === 'function') return r.then((x) => ((vars[sc] = clone(x ?? vars[sc])), notifyVars(), clone(vars[sc])));
-    vars[sc] = clone(r ?? vars[sc]);
-    notifyVars();
-    return clone(vars[sc]);
+    const cur = readVars(opt);
+    const save = (x) => {
+      writeVars(opt, clone(x ?? cur));
+      notifyVars();
+      return clone(readVars(opt));
+    };
+    const r = fn(clone(cur));
+    return r && typeof r.then === 'function' ? r.then(save) : save(r);
   };
   api.insertOrAssignVariables = (v, opt) => {
-    const sc = scopeOf(opt);
-    merge(vars[sc], v);
+    writeVars(opt, merge(readVars(opt), v));
     notifyVars();
-    return clone(vars[sc]);
+    return clone(readVars(opt));
   };
   api.insertVariables = (v, opt) => {
-    const sc = scopeOf(opt);
     const add = (t, s) => {
       for (const [k, x] of Object.entries(s || {})) {
         if (!(k in t)) t[k] = clone(x);
         else if (isObj(t[k]) && isObj(x)) add(t[k], x);
       }
+      return t;
     };
-    add(vars[sc], v);
+    writeVars(opt, add(readVars(opt), v));
     notifyVars();
-    return clone(vars[sc]);
+    return clone(readVars(opt));
   };
   api.deleteVariable = (path, opt) => {
-    const sc = scopeOf(opt);
+    const root = readVars(opt);
     const keys = String(path).split('.');
-    let cur = vars[sc];
+    let cur = root;
     for (let i = 0; i < keys.length - 1 && cur; i++) cur = cur[keys[i]];
     const ok = !!(cur && keys[keys.length - 1] in cur);
     if (ok) delete cur[keys[keys.length - 1]];
     if (ok) notifyVars();
-    return { variables: clone(vars[sc]), delete_occurred: ok };
+    return { variables: clone(root), delete_occurred: ok };
   };
 
   /* ---- sự kiện ---- */
@@ -560,12 +608,14 @@ export function thShimMain(cfg, zodToSchemaJson) {
 
   /* ---- chat / nhân vật ---- */
   // chat giống ST: mỗi tin có swipes; tin 0 = first_mes (+ alternate_greetings)
+  const freshVars = (s) => ({ stat_data: s ? fillNames(s) : clone(stat), display_data: s ? fillNames(s) : clone(stat), delta_data: {} });
   const srcMsgs = Array.isArray(cfg.messages) && cfg.messages.length ? cfg.messages : [{ is_user: false, mes: cfg.firstMes || '', swipes: [cfg.firstMes || ''], swipe_id: 0 }];
   const chat = srcMsgs.map((m) => {
     const swipes = Array.isArray(m.swipes) && m.swipes.length ? m.swipes.map((x) => String(x ?? '')) : [String(m.mes ?? '')];
     const swipe_id = Math.min(Math.max(Number(m.swipe_id) || 0, 0), swipes.length - 1);
-    return { name: m.name || (m.is_user ? cfg.userName : cfg.charName), is_user: !!m.is_user, is_system: false, mes: swipes[swipe_id], swipes, swipe_id, extra: {}, variables: [vars.message] };
+    return { name: m.name || (m.is_user ? cfg.userName : cfg.charName), is_user: !!m.is_user, is_system: false, mes: swipes[swipe_id], swipes, swipe_id, extra: {}, variables: swipes.map((_s, k) => freshVars(m.stats && m.stats[k])) };
   });
+  Object.defineProperty(vars, 'message', { enumerable: true, configurable: true, get: () => readVars({ type: 'message' }), set: (v) => writeVars({ type: 'message' }, v) });
   const lastId = () => chat.length - 1;
   const resolveId = (x) => {
     const n = Number(String(x).replace(/\{\{lastMessageId\}\}/g, String(lastId())));
@@ -584,11 +634,11 @@ export function thShimMain(cfg, zodToSchemaJson) {
   };
   const toMsg = (i) => {
     const m = chat[i];
-    return { message_id: i, name: m.name, role: m.is_user ? 'user' : m.is_system ? 'system' : 'assistant', is_hidden: !!m.is_system, message: m.mes, data: clone(vars.message), extra: clone(m.extra), swipe_id: m.swipe_id, swipes: [...m.swipes], swipes_data: m.swipes.map(() => clone(vars.message)), swipes_info: m.swipes.map(() => ({})) };
+    return { message_id: i, name: m.name, role: m.is_user ? 'user' : m.is_system ? 'system' : 'assistant', is_hidden: !!m.is_system, message: m.mes, data: clone(m.variables[m.swipe_id] || {}), extra: clone(m.extra), swipe_id: m.swipe_id, swipes: [...m.swipes], swipes_data: m.swipes.map((_s, k) => clone(m.variables[k] || {})), swipes_info: m.swipes.map(() => ({})) };
   };
-  const rerender = (ids) => {
+  const rerender = async (ids) => {
     try {
-      if (window.__stHost) window.__stHost.rerender(ids);
+      if (window.__stHost) await window.__stHost.rerender(ids);
     } catch (e) {
       send('error', errInfo(e, { via: 'rerender' }));
     }
@@ -605,32 +655,37 @@ export function thShimMain(cfg, zodToSchemaJson) {
       const i = resolveId(x && x.message_id);
       const m = chat[i];
       if (!m) continue;
-      if (Array.isArray(x.swipes) && x.swipes.length) m.swipes = x.swipes.map((v) => String(v ?? ''));
+      if (Array.isArray(x.swipes) && x.swipes.length) {
+        m.swipes = x.swipes.map((v) => String(v ?? ''));
+        m.variables = m.swipes.map((_s, k) => m.variables[k] || clone(vars.message));
+      }
+      if (Array.isArray(x.swipes_data)) x.swipes_data.forEach((v, k) => k < m.swipes.length && v && (m.variables[k] = clone(v)));
       if (x.swipe_id !== undefined) m.swipe_id = Math.min(Math.max(Number(x.swipe_id) || 0, 0), m.swipes.length - 1);
       if (x.message !== undefined) m.swipes[m.swipe_id] = String(x.message ?? '');
       m.mes = m.swipes[m.swipe_id];
       if (x.name !== undefined) m.name = x.name;
       if (x.role) m.is_user = x.role === 'user';
       if (x.is_hidden !== undefined) m.is_system = !!x.is_hidden;
-      if (x.data !== undefined && i === lastId()) {
-        vars.message = clone(x.data);
-        notifyVars();
-      }
+      if (x.data !== undefined) m.variables[m.swipe_id] = clone(x.data);
+      if ((x.data !== undefined || x.swipes_data || x.swipe_id !== undefined) && i === lastId()) notifyVars();
       ids.push(i);
     }
-    if (opt.refresh !== 'none' && ids.length) rerender(ids);
+    if (opt.refresh !== 'none' && ids.length) await rerender(ids);
   };
   api.setChatMessage = async (field, id, opt = {}) => api.setChatMessages([{ message_id: id, ...(typeof field === 'string' ? { message: field } : field), ...(opt.swipe_id !== undefined ? { swipe_id: opt.swipe_id } : {}) }], opt);
   api.createChatMessages = async (list, opt = {}) => {
-    const add = (Array.isArray(list) ? list : [list]).map((x) => ({ name: x.name || (x.role === 'user' ? cfg.userName : cfg.charName), is_user: x.role === 'user', is_system: !!x.is_hidden, mes: String(x.message ?? ''), swipes: [String(x.message ?? '')], swipe_id: 0, extra: {}, variables: [vars.message] }));
+    const add = (Array.isArray(list) ? list : [list]).map((x) => ({ name: x.name || (x.role === 'user' ? cfg.userName : cfg.charName), is_user: x.role === 'user', is_system: !!x.is_hidden, mes: String(x.message ?? ''), swipes: [String(x.message ?? '')], swipe_id: 0, extra: {}, variables: [clone(x.data || vars.message)] }));
     const at = opt.insert_at === undefined || opt.insert_at === 'end' ? chat.length : resolveId(opt.insert_at);
     chat.splice(at, 0, ...add);
-    if (opt.refresh !== 'none') rerender(null);
+    notifyVars();
+    if (opt.refresh !== 'none') rerender(at === chat.length - add.length ? add.map((_m, k) => at + k) : null);
   };
   api.deleteChatMessages = async (ids, opt = {}) => {
     const del = new Set((Array.isArray(ids) ? ids : [ids]).map(resolveId));
     for (let i = chat.length - 1; i >= 0; i--) if (del.has(i)) chat.splice(i, 1);
+    notifyVars();
     if (opt.refresh !== 'none') rerender(null);
+    if (live) api.eventEmit(cfg.api.tavern_events.MESSAGE_DELETED, chat.length);
   };
   api.retrieveDisplayedMessage = (id) => window.jQuery && window.jQuery(`#chat .mes[mesid="${resolveId(id)}"] .mes_text`);
   api.formatAsDisplayedMessage = (text) => (window.__stHost ? window.__stHost.format(String(text ?? '')) : String(text ?? ''));
@@ -711,6 +766,7 @@ export function thShimMain(cfg, zodToSchemaJson) {
   api.getButtonEvent = api.getButtonEvent;
 
   /* ---- MVU ---- */
+  let applySchema = null;
   const schemaFrom = (x) => (typeof x === 'function' ? x() : x);
   const captureSchema = (via, x, option) => {
     note(via);
@@ -734,6 +790,31 @@ export function thShimMain(cfg, zodToSchemaJson) {
     // registerMvuSchema: schema của stat_data. registerVariableSchema(schema, {type}) của TH: schema của
     // CẢ scope biến (vd type 'message' → { stat_data: {...} }) → parse đúng scope rồi lấy nhánh stat_data.
     const scope = via === 'registerVariableSchema' ? scopeOf(option) : null;
+    if (live && (!scope || scope === 'message')) {
+      applySchema = (data) => {
+        const r = schema.safeParse(scope ? clone(data) : clone(data.stat_data));
+        if (!r.success) return r.error.issues.slice(0, 5).map((x) => `${(x.path || []).join('.')}: ${x.message}`);
+        if (scope) Object.assign(data, clone(r.data));
+        else data.stat_data = clone(r.data);
+        return [];
+      };
+      // như MVU: ngay khi có schema, biến khởi tạo được điền giá trị mặc định của schema
+      let changed = false;
+      for (const m of chat)
+        for (const v of m.variables) {
+          const was = JSON.stringify(v.stat_data);
+          try {
+            applySchema(v);
+          } catch {
+            /* schema ném lỗi: đã báo ở phần kiểm tra bên dưới */
+          }
+          changed = changed || was !== JSON.stringify(v.stat_data);
+        }
+      if (changed) {
+        window.__thShim.schemaChanged = true;
+        notifyVars();
+      }
+    }
     const statChild = scope && tree && tree.kind === 'object' ? (tree.children || []).find(([k]) => k === 'stat_data') : null;
     const out = { via, scope, stat: !scope || !!statChild, tree: statChild ? statChild[1] : tree, issues: [], stripped: [], ok: null };
     const input = scope ? clone(vars[scope]) : clone(stat);
@@ -766,13 +847,13 @@ export function thShimMain(cfg, zodToSchemaJson) {
   api.registerMvuSchema = mvuZod.registerMvuSchema;
 
   const Mvu = {
-    events: { VARIABLE_INITIALIZED: 'mag_variable_initiailized', VARIABLE_UPDATE_STARTED: 'mag_variable_update_started', COMMAND_PARSED: 'mag_command_parsed', VARIABLE_UPDATE_ENDED: 'mag_variable_update_ended', BEFORE_MESSAGE_UPDATE: 'mag_before_message_update' },
-    getMvuData: (opt) => clone(vars[scopeOf(opt || { type: 'message' })]),
+    events: { VARIABLE_INITIALIZED: 'mag_variable_initiailized', VARIABLE_UPDATE_STARTED: 'mag_variable_update_started', COMMAND_PARSED: 'mag_command_parsed', VARIABLE_UPDATE_ENDED: 'mag_variable_update_ended', BEFORE_MESSAGE_UPDATE: 'mag_before_message_update', SINGLE_VARIABLE_UPDATED: 'mag_variable_updated' },
+    getMvuData: (opt) => clone(readVars(opt || { type: 'message' })),
     replaceMvuData: async (d, opt) => {
-      vars[scopeOf(opt || { type: 'message' })] = clone(d);
+      writeVars(opt || { type: 'message' }, clone(d));
       notifyVars();
     },
-    parseMessage: async (_m, old) => clone(old),
+    parseMessage: async (text, old) => (live ? mvuUpdate(String(text ?? ''), old) : clone(old)),
     isDuringExtraAnalysis: () => false,
     getMvuVariable: (d, path, o = {}) => {
       let cur = d && d.stat_data;
@@ -793,6 +874,202 @@ export function thShimMain(cfg, zodToSchemaJson) {
   // 'then' phải là undefined, nếu không await waitGlobalInitialized('Mvu') sẽ coi Mvu là promise và treo
   const NOT_STUB = new Set(['then', 'toJSON', 'constructor', 'valueOf', 'toString']);
   window.Mvu = new Proxy(Mvu, { get: (t, k) => (k in t ? t[k] : typeof k === 'string' && !NOT_STUB.has(k) ? (note(`Mvu.${k}`), () => undefined) : undefined) });
+
+  /** Chạy các lệnh cập nhật biến trong một tin nhắn, bắn đủ sự kiện theo đúng thứ tự của MVU. */
+  const mvuUpdate = async (text, old) => {
+    const before = clone(old || {});
+    const next = clone(old || {});
+    if (!isObj(next.stat_data)) return next;
+    const ev = Mvu.events;
+    await api.eventEmit(ev.VARIABLE_UPDATE_STARTED, next);
+    let r = { stat: next.stat_data, ops: [], errors: [] };
+    if (/<(?:UpdateVariable|json_?patch|update)\b|_\.(?:set|add|insert|assign|remove|unset|delete)\s*\(/i.test(text)) r = await ask('mvu', { text: api.substitudeMacros(text), stat: next.stat_data }, 10000);
+    await api.eventEmit(ev.COMMAND_PARSED, next, (r.ops || []).map((o) => ({ type: o.type, full_match: '', args: [o.path, JSON.stringify(o.value)], reason: '' })), text);
+    next.stat_data = clone(r.stat);
+    for (const o of r.ops || []) await api.eventEmit(ev.SINGLE_VARIABLE_UPDATED, next.stat_data, o.path, o.before, o.value);
+    next.display_data = clone(next.stat_data);
+    next.delta_data = Object.fromEntries((r.ops || []).map((o) => [o.path, `${JSON.stringify(o.before)}->${JSON.stringify(o.value)}`]));
+    await api.eventEmit(ev.VARIABLE_UPDATE_ENDED, next, before);
+    if (applySchema) for (const m of applySchema(next)) send('log', { level: 'warn', msg: `Schema không nhận biến sau khi cập nhật — ${m}` });
+    for (const m of r.errors || []) send('log', { level: 'error', msg: `Cập nhật biến: ${m}` });
+    return next;
+  };
+  /** AI vừa trả lời: cập nhật biến của tin đó rồi chèn chỗ trống thanh trạng thái (như MVU). */
+  const mvuOnMessage = async (id) => {
+    const m = chat[id];
+    if (!m || m.is_user || m.mes.length < 5) return;
+    const next = await mvuUpdate(m.mes, m.variables[m.swipe_id]);
+    const context = { variables: next, message_id: id, swipe_id: m.swipe_id, message_content: m.mes };
+    await api.eventEmit(Mvu.events.BEFORE_MESSAGE_UPDATE, context);
+    let text = context.message_content;
+    if (!text.includes('<StatusPlaceHolderImpl/>')) text += '\n\n<StatusPlaceHolderImpl/>';
+    m.mes = m.swipes[m.swipe_id] = text;
+    m.variables[m.swipe_id] = next;
+    notifyVars();
+  };
+
+  /* ---- gửi tin, AI giả trả lời, lệnh / (chỉ trong Xem thử) ---- */
+  const TE = cfg.api.tavern_events || {};
+  const pushMessage = (m) => {
+    chat.push({ is_user: false, is_system: false, extra: {}, name: cfg.charName, ...m, swipes: [m.mes], swipe_id: 0, variables: [clone(vars.message)] });
+    return lastId();
+  };
+  const sendUser = async (text) => {
+    const id = pushMessage({ name: cfg.userName, is_user: true, mes: api.substitudeMacros(text) });
+    await api.eventEmit(TE.MESSAGE_SENT, id);
+    await rerender([id]);
+  };
+  let generating = false;
+  /** AI giả trả lời: `text` có sẵn hoặc hỏi app. Thứ tự sự kiện như ST. */
+  const reply = async (text) => {
+    if (generating) return;
+    generating = true;
+    try {
+      await api.eventEmit(TE.GENERATION_STARTED, 'normal', {}, false);
+      let mes = text;
+      if (mes === undefined) mes = (await ask('reply', { prompt: chat.length ? chat[lastId()].mes : '' })).text;
+      if (mes === null || mes === undefined) {
+        await api.eventEmit(TE.GENERATION_STOPPED);
+        return;
+      }
+      const id = pushMessage({ mes: String(mes) });
+      await api.eventEmit(TE.MESSAGE_RECEIVED, id, 'normal');
+      if (cfg.mvu) await mvuOnMessage(id);
+      await rerender([id]);
+      await api.eventEmit(TE.GENERATION_ENDED, chat.length);
+    } catch (e) {
+      send('error', errInfo(e, { via: 'reply' }));
+    } finally {
+      generating = false;
+    }
+  };
+  const promptText = (o) => {
+    if (!o || typeof o !== 'object') return String(o ?? '');
+    const parts = [];
+    if (o.user_input) parts.push(String(o.user_input));
+    for (const x of o.injects || []) if (x && x.content) parts.push(String(x.content));
+    for (const x of o.ordered_prompts || []) if (x && typeof x === 'object' && x.content) parts.push(String(x.content));
+    return parts.join('\n\n');
+  };
+  /** generate()/generateRaw() của script: xin câu trả lời giả từ app. */
+  const fakeGenerate = async (fn, o, script) => {
+    const id = (o && o.generation_id) || uuid();
+    const IE = cfg.api.iframe_events || {};
+    note(fn);
+    await api.eventEmit(IE.GENERATION_STARTED, id);
+    const { text } = await ask('generate', { fn, script: script || '', prompt: promptText(o).slice(0, 20000) });
+    if (text === null || text === undefined) throw new Error('Đã dừng: không có câu trả lời giả cho lần gọi AI này');
+    if (o && o.should_stream) await api.eventEmit(IE.STREAM_TOKEN_RECEIVED_FULLY, text, id);
+    await api.eventEmit(IE.GENERATION_ENDED, text, id);
+    return text;
+  };
+  const runSlash = async (line, pipe) => {
+    const m = /^\/([\w-]+)\s*([\s\S]*)$/.exec(line);
+    if (!m) return line;
+    const name = m[1].toLowerCase();
+    const named = {};
+    let rest = m[2];
+    for (let a; (a = /^([\w-]+)=("(?:\\.|[^"\\])*"|\{\{[^}]*\}\}|[^\s|]*)\s*/.exec(rest)); rest = rest.slice(a[0].length)) named[a[1]] = a[2].replace(/^"|"$/g, '').replace(/\\(.)/g, '$1');
+    const store = /global/.test(name) ? vars.global : vars.chat;
+    const text = api
+      .substitudeMacros(rest)
+      .replace(/\{\{pipe\}\}/gi, () => pipe)
+      .replace(/\{\{newline\}\}/gi, '\n')
+      .replace(/\{\{lastMessageId\}\}/gi, () => String(lastId()))
+      .replace(/\{\{getvar::([^{}]*)\}\}/gi, (_m, k) => String(vars.chat[k] ?? ''))
+      .replace(/\\\|/g, '|')
+      .trim();
+    const arg = text || String(pipe || '');
+    const splitVar = () => {
+      if (named.key) return [named.key, arg];
+      const i = text.search(/\s/);
+      return i < 0 ? [text, String(pipe || '')] : [text.slice(0, i), text.slice(i).trim()];
+    };
+    switch (name) {
+      case 'send':
+        await sendUser(arg);
+        return '';
+      case 'sendas':
+      case 'sys':
+      case 'comment':
+      case 'nar':
+      case 'narrator': {
+        const id = pushMessage({ name: named.name || (name === 'sendas' ? cfg.charName : 'System'), is_system: name === 'comment', mes: arg });
+        await rerender([id]);
+        return '';
+      }
+      case 'trigger':
+      case 'continue':
+      case 'regenerate':
+        if (named.await === 'true') await reply();
+        else void reply();
+        return '';
+      case 'setinput': {
+        const box = document.getElementById('send_textarea');
+        if (box) {
+          box.value = arg;
+          box.dispatchEvent(new Event('input', { bubbles: true }));
+        }
+        return arg;
+      }
+      case 'echo':
+      case 'popup':
+        send('log', { level: `toast-${named.severity || 'info'}`, msg: short(arg) });
+        return arg;
+      case 'pass':
+        return arg;
+      case 'gen':
+      case 'genraw':
+        return fakeGenerate(name === 'gen' ? 'generate' : 'generateRaw', { user_input: arg });
+      case 'cut':
+      case 'hide':
+      case 'unhide': {
+        const ids = rangeIds(arg);
+        if (name === 'cut') await api.deleteChatMessages(ids);
+        else await api.setChatMessages(ids.map((message_id) => ({ message_id, is_hidden: name === 'hide' })));
+        return '';
+      }
+      case 'del': {
+        const n = Number(arg) || 1;
+        await api.deleteChatMessages(chat.map((_m, i) => i).slice(-n));
+        return '';
+      }
+      case 'getvar':
+      case 'getglobalvar':
+        return String(store[named.key || text] ?? '');
+      case 'setvar':
+      case 'setglobalvar': {
+        const [k, v] = splitVar();
+        store[k] = v;
+        return v;
+      }
+      case 'addvar':
+      case 'addglobalvar': {
+        const [k, v] = splitVar();
+        const sum = Number(store[k] || 0) + Number(v);
+        store[k] = Number.isFinite(sum) ? sum : `${store[k] ?? ''}${v}`;
+        return String(store[k]);
+      }
+      case 'flushvar':
+      case 'flushglobalvar':
+        delete store[named.key || text];
+        return '';
+      default:
+        send('log', { level: 'warn', msg: `Lệnh /${name} chưa giả lập trong Xem thử, bỏ qua` });
+        return pipe;
+    }
+  };
+  if (live) {
+    api.triggerSlash = async (cmd) => {
+      send('log', { level: 'slash', msg: short(cmd, 300) });
+      let pipe = '';
+      for (const part of String(cmd ?? '').split(/(?<!\\)\|(?=\s*(?:\/|$))/)) if (part.trim()) pipe = await runSlash(part.trim(), pipe);
+      return pipe;
+    };
+    api.triggerSlashWithResult = api.triggerSlash;
+    api.generate = (o) => fakeGenerate('generate', o);
+    api.generateRaw = (o) => fakeGenerate('generateRaw', o);
+  }
 
   /* ---- SillyTavern ---- */
   const evSrc = { on: (t, f) => on(t, f), once: (t, f) => api.eventOnce(t, f), emit: (t, ...a) => api.eventEmit(t, ...a), removeListener: (t, f) => api.eventRemoveListener(t, f), makeFirst: (t, f) => on(t, f, 'first'), makeLast: (t, f) => on(t, f) };
@@ -815,7 +1092,13 @@ export function thShimMain(cfg, zodToSchemaJson) {
     saveSettingsDebounced: () => {},
     saveMetadata: async () => {},
     saveChat: async () => {},
-    reloadCurrentChat: async () => {},
+    reloadCurrentChat: async () => {
+      if (!live) return;
+      await rerender(null);
+      await api.eventEmit(TE.CHAT_CHANGED, 'st-card-studio');
+    },
+    generate: async () => (live ? reply() : undefined),
+    executeSlashCommandsWithOptions: async (cmd) => ({ pipe: live ? await api.triggerSlash(cmd) : '' }),
     getRequestHeaders: () => ({ 'Content-Type': 'application/json' }),
     substituteParams: api.substitudeMacros,
     registerSlashCommand: () => {},
@@ -918,7 +1201,9 @@ export function thShimMain(cfg, zodToSchemaJson) {
           send('log', { level: 'info', msg: `fetch ${u.slice(0, 80)} → 404 (không có máy chủ SillyTavern khi xem thử)` });
           return Promise.resolve(new win.Response(JSON.stringify({ error: 'SillyTavern server not available in preview' }), { status: 404, headers: { 'Content-Type': 'application/json' } }));
         }
-        return orig.call(win, input, init);
+        const r = orig.call(win, input, init);
+        if (live) r.then((x) => !x.ok && loadFailed(u, x.status), () => loadFailed(u));
+        return r;
       };
       f.__stStudio = true;
       win.fetch = f;
@@ -926,7 +1211,36 @@ export function thShimMain(cfg, zodToSchemaJson) {
       /* bỏ qua */
     }
   };
+  /* tải từ mạng không được (CDN chết, chặn mạng) → báo app để chỉ rõ vì sao màn hình trống */
+  const loadFailed = (url, status) => {
+    const u = String(url || '');
+    if (/^https?:/i.test(u)) send('netfail', { url: u.slice(0, 300), status: status || 0 });
+  };
+  const watchLoads = (win) => {
+    try {
+      win.addEventListener(
+        'error',
+        (e) => {
+          const t = e.target;
+          if (t && t !== win && t.tagName) loadFailed(t.src || t.href);
+        },
+        true
+      );
+      const open = win.XMLHttpRequest.prototype.open;
+      if (open.__stStudio) return;
+      const f = function (method, url, ...rest) {
+        this.addEventListener('error', () => loadFailed(url));
+        this.addEventListener('load', () => this.status >= 400 && loadFailed(url, this.status));
+        return open.call(this, method, url, ...rest);
+      };
+      f.__stStudio = true;
+      win.XMLHttpRequest.prototype.open = f;
+    } catch {
+      /* bỏ qua */
+    }
+  };
   patchFetch(window);
+  if (live) watchLoads(window);
   window.addEventListener('message', (e) => {
     const d = e.data;
     if (!d || d.__thHost !== cfg.channel || d.type !== 'digested' || !digestWait.has(d.req)) return;
@@ -1052,7 +1366,10 @@ export function thShimMain(cfg, zodToSchemaJson) {
     }
     patchCrypto(win);
     patchFetch(win);
+    if (live) watchLoads(win);
     let btns = clone(meta.buttons || []);
+    // script đổi nút lúc chạy → thanh nút của trang ST giả đổi theo
+    const showButtons = () => window.__stHost && window.__stHost.setButtons && window.__stHost.setButtons(meta.id, btns);
     const own = {
       getScriptId: () => meta.id,
       getScriptName: () => meta.name,
@@ -1062,11 +1379,18 @@ export function thShimMain(cfg, zodToSchemaJson) {
       getScriptButtons: () => clone(btns),
       replaceScriptButtons: (b) => {
         btns = clone(b || []);
+        showButtons();
       },
-      updateScriptButtonsWith: (fn) => (btns = clone(fn(clone(btns)) || btns)),
+      updateScriptButtonsWith: (fn) => {
+        btns = clone(fn(clone(btns)) || btns);
+        showButtons();
+        return clone(btns);
+      },
       appendInexistentScriptButtons: (b) => {
         for (const x of b || []) if (!btns.some((y) => y.name === x.name)) btns.push(clone(x));
+        showButtons();
       },
+      ...(live ? { generate: (o) => fakeGenerate('generate', o, meta.name), generateRaw: (o) => fakeGenerate('generateRaw', o, meta.name) } : {}),
       errorCatched: (fn) =>
         function (...a) {
           try {
@@ -1097,5 +1421,7 @@ export function thShimMain(cfg, zodToSchemaJson) {
     vars.message.stat_data = clone(d || {});
     vars.message.display_data = clone(d || {});
   };
-  window.__thCore = { api, chat, send, bindScript, setStat };
+  /** Tên các nút đang có code chờ (để báo nút bấm không ai nhận). */
+  const boundButtons = () => [...listeners].filter(([t, fns]) => String(t).startsWith('__btn_') && fns.length).map(([t]) => t.slice(6));
+  window.__thCore = { api, chat, send, bindScript, setStat, notifyVars, sendUser, reply, boundButtons };
 }
