@@ -89,7 +89,7 @@ export function initializeVariablesFromCard(cardState) {
   for (const e of lookalikes) {
     warnings.push({
       type: 'INITVAR_NOT_DETECTED',
-      severity: 'CRITICAL',
+      severity: 'BLOCKER',
       entryId: e.id,
       message: `Entry "${e.comment}" trông giống biến khởi tạo nhưng comment không chứa "[initvar]" — MVU sẽ KHÔNG đọc entry này.`,
     });
@@ -100,7 +100,7 @@ export function initializeVariablesFromCard(cardState) {
     if (e.enabled) {
       warnings.push({
         type: 'INITVAR_ENABLED',
-        severity: 'CRITICAL',
+        severity: 'MAJOR',
         entryId: e.id,
         message: `Entry "${e.comment}" đang bật (enabled: true)! Phải đặt enabled: false, nếu không nguyên khối YAML sẽ bị bơm vào prompt mỗi lượt.`,
       });
@@ -183,7 +183,7 @@ export function inspectZodSchemas(cardState) {
     const masked = maskNonCode(code);
 
     if (/z\s*\.\s*coerce\s*\.\s*boolean\s*\(/.test(masked)) {
-      push('CRITICAL', script, 'ZOD_COERCE_BOOL', 'Dùng z.coerce.boolean() bị cấm: Boolean("false") === true nên chuỗi "false" AI viết ra bị đảo thành true.', "Dùng z.boolean() hoặc z.preprocess(v => v === 'false' ? false : v === 'true' ? true : v, z.boolean()).");
+      push('MAJOR', script, 'ZOD_COERCE_BOOL', 'Dùng z.coerce.boolean() bị cấm: Boolean("false") === true nên chuỗi "false" AI viết ra bị đảo thành true.', "Dùng z.boolean() hoặc z.preprocess(v => v === 'false' ? false : v === 'true' ? true : v, z.boolean()).");
     }
     if (/\.\s*strict\s*\(\s*\)/.test(masked)) {
       push('MAJOR', script, 'ZOD_STRICT', 'Dùng .strict() — không tồn tại/không được hỗ trợ trong MVU Zod, làm gãy schema.', 'Xóa .strict().');
@@ -206,10 +206,6 @@ export function inspectZodSchemas(cardState) {
     if (/export\s+const\s+Schema\b/.test(masked) && !/registerMvuSchema\s*\(/.test(masked)) {
       push('MAJOR', script, 'ZOD_NOT_REGISTERED', 'Có khai báo Schema nhưng không gọi registerMvuSchema(Schema) — MVU sẽ không dùng schema này.', 'Thêm $(() => { registerMvuSchema(Schema); });');
     }
-    for (const arrow of findArrowBodiesUsingThis(code, masked)) {
-      push('MAJOR', script, 'ARROW_THIS', `Arrow function dùng "this" (${arrow}) — arrow function không có this riêng nên _.get(this, …) luôn trả về undefined.`, 'Đổi sang function thường hoặc lưu const self = this ra ngoài.');
-    }
-
     if (/z\.record\s*\(/.test(code)) hasRecordAnywhere = true;
   }
 
@@ -234,6 +230,8 @@ export function inspectZodSchemas(cardState) {
 
   return {
     hasSchema: schemaScripts.length > 0,
+    runtime: Boolean(tree.runtime),
+    rootScriptId: tree.rootScriptId,
     tree: tree.root,
     treeConfident: Boolean(tree.root && tree.confident),
     rootScriptName: tree.rootScriptName,
@@ -244,27 +242,6 @@ export function inspectZodSchemas(cardState) {
     enums,
     issues,
   };
-}
-
-function findArrowBodiesUsingThis(code, masked) {
-  const found = [];
-  let idx = masked.indexOf('=>');
-  while (idx !== -1 && found.length < 5) {
-    let rest = idx + 2;
-    while (rest < masked.length && /\s/.test(masked[rest])) rest++;
-    let body = '';
-    if (masked[rest] === '{') {
-      const close = findMatching(code, rest);
-      body = close === -1 ? '' : masked.slice(rest, close);
-    } else {
-      body = masked.slice(rest, Math.min(masked.length, rest + 200)).split(/[;\n]/)[0];
-    }
-    const cleaned = body.replace(/function\s*[\p{L}_$]*\s*\([^)]*\)\s*\{[\s\S]*?\}/gu, '');
-    const m = cleaned.match(/_\s*\.\s*get\s*\(\s*this\b|\bthis\s*\./);
-    if (m) found.push(m[0].replace(/\s+/g, ''));
-    idx = masked.indexOf('=>', idx + 2);
-  }
-  return found;
 }
 
 /* ================================================================== */
@@ -294,15 +271,24 @@ export function extractMvuRulePaths(cardState) {
   const badStatDataPrefix = [];
 
   const scan = (body, owner) => {
-    const opRe = /\{[^{}]*?"op"\s*:\s*"([a-zA-Z]+)"[^{}]*?\}/g;
     let m;
+    // cú pháp cũ: _.set('Nhân vật.HP', 10, 12); // lý do
+    for (m of body.matchAll(/_\.(set|add|insert|assign|remove|unset|delete)\s*\(\s*(['"])([^'"\n]+)\2(?:\s*,\s*([^\n]*?))?\)\s*;?/g)) {
+      const dot = m[3].replace(/^stat_data\./, '');
+      if (isPlaceholderPath(dot)) continue;
+      paths.add(dot);
+      const lit = m[1] === 'set' && m[4] ? parseLiteral(splitTopLevel(m[4]).pop()?.text?.trim() || '') : null;
+      pathRefs.push({ ...owner, path: dot, segs: splitPath(dot), op: m[1] === 'set' ? 'replace' : m[1], value: lit?.ok ? lit.value : undefined, pos: m.index, len: m[0].length });
+    }
+    const opRe = /\{[^{}]*?"op"\s*:\s*"([a-zA-Z]+)"[^{}]*?\}/g;
     while ((m = opRe.exec(body)) !== null) {
       const objText = m[0];
       const pm = objText.match(/"(?:path|to)"\s*:\s*"(\/[^"]*)"/);
       if (!pm) continue;
       const p = pm[1];
-      if (p.includes('${') || p.includes('<') || /\/path\/to\//i.test(p) || /Đường\/dẫn/i.test(p)) continue;
-      if (p === '/stat_data' || p.startsWith('/stat_data/')) badStatDataPrefix.push({ ...owner, path: p });
+      if (isPlaceholderPath(p)) continue;
+      const pos = m.index + objText.indexOf(pm[0]);
+      if (p === '/stat_data' || p.startsWith('/stat_data/')) badStatDataPrefix.push({ ...owner, path: p, pos, len: pm[0].length });
       const dot = jsonPointerToDot(p);
       if (!dot) continue;
       paths.add(dot);
@@ -315,7 +301,7 @@ export function extractMvuRulePaths(cardState) {
           value = undefined;
         }
       }
-      pathRefs.push({ ...owner, path: dot, op: m[1], value });
+      pathRefs.push({ ...owner, path: dot, segs: pointerSegs(p), op: m[1], value, pos: vm && value !== undefined && typeof value === 'string' ? m.index + objText.indexOf(vm[0]) : pos, len: (vm && typeof value === 'string' ? vm[0] : pm[0]).length });
     }
   };
 
@@ -328,16 +314,22 @@ export function extractMvuRulePaths(cardState) {
   return { paths, pathRefs, badStatDataPrefix, ruleEntries };
 }
 
-function jsonPointerToDot(p) {
+/** Đường dẫn mẫu trong phần hướng dẫn: /<tên>/…, /path/to/x, ${…}, {{…}} */
+function isPlaceholderPath(p) {
+  return /\$\{|\{\{|[<>…]|\.\.\.|\bpath\b|Đường[ _]?\/?dẫn|\bXXX?\b/i.test(p);
+}
+
+function pointerSegs(p) {
   return String(p)
     .replace(/^\/stat_data(?=\/|$)/, '')
     .replace(/^\//, '')
     .replace(/\/-$/, '')
     .split('/')
     .filter(Boolean)
-    .map((s) => s.replace(/~1/g, '/').replace(/~0/g, '~'))
-    .join('.');
+    .map((s) => s.replace(/~1/g, '/').replace(/~0/g, '~'));
 }
+
+const jsonPointerToDot = (p) => pointerSegs(p).join('.');
 
 /* ================================================================== */
 /* EJS variable references                                             */
@@ -467,7 +459,7 @@ export function buildFourWayReconciliation(cardState, liveStatData) {
 
     if (sc.mismatch) {
       status = 'CASE_MISMATCH';
-      severity = 'CRITICAL';
+      severity = 'MAJOR';
       note = `Khóa "${segs[sc.failedAt]}" (${sources}) lệch hoa-thường/khoảng trắng so với Schema "${sc.mismatch}" — Zod sẽ strip dữ liệu.`;
     } else if (sc.inSchema === false && !isMeta) {
       status = 'NOT_IN_SCHEMA';

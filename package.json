@@ -14,6 +14,7 @@
     "sync:th": "node scripts/sync-th-api.mjs"
   },
   "devDependencies": {
+    "acorn": "^8.19.2",
     "dompurify": "^3.5.1",
     "esbuild": "^0.28.2",
     "jquery": "3.8.0",
