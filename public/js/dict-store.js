@@ -117,5 +117,28 @@ export async function loadSession() {
 }
 
 export function clearSession() {
-  return tx('readwrite', (s) => s.clear(), SESSION_STORE);
+  return tx(
+    'readwrite',
+    (s) => {
+      s.delete(CARD);
+      return s.delete(INFO);
+    },
+    SESSION_STORE
+  );
+}
+
+/* Truyện đang đọc: danh sách chương, mục lục, chỗ đọc dở */
+
+const STORY = 'story';
+
+export function saveStory(story) {
+  return tx('readwrite', (s) => s.put({ name: STORY, ...story }), SESSION_STORE);
+}
+
+export async function loadStory() {
+  try {
+    return (await tx('readonly', (s) => s.get(STORY), SESSION_STORE)) || null;
+  } catch {
+    return null;
+  }
 }

@@ -12,6 +12,9 @@ export const CHAPTER_HEADING_RE = new RegExp(
   'gimu'
 );
 
+/** Cả chuỗi là một tiêu đề chương (dùng cho tiêu đề và link lấy từ trang web). */
+export const isChapterHeading = (s) => String(s || '').trim().replace(CHAPTER_HEADING_RE, '') === '' && Boolean(String(s || '').trim());
+
 /** Dọn rác thường gặp khi copy từ trang đọc truyện. */
 export function cleanStoryText(text) {
   return String(text || '')

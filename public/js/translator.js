@@ -194,15 +194,15 @@ export class Translator {
       plain.replace(CJK_RUN_RE, (run, offset, whole) => {
         const before = (ctxBefore + whole.slice(0, offset)).slice(-200);
         const after = (whole.slice(offset + run.length) + ctxAfter).slice(0, 200);
-        const atSentenceStart = /(^|[.!?…]\s*|\n\s*)$/.test(before) && !/[\p{L}\p{N}]$/u.test(before);
+        const atSentenceStart = /((^|[.!?…]\s*|\n\s*)|(^|[.!?…:。！？：]\s*|\n\s*)[“‘])$/.test(before) && !/[\p{L}\p{N}]$/u.test(before);
         const tokens = this.tokenizeRun(run);
         tokens.forEach((t) => {
           if (t.type === 'unknown') unknown.add(t.text);
           if (t.type === 'word') converted++;
         });
         let out = Translator.joinTokens(tokens, atSentenceStart);
-        if (/[\p{L}\p{N})\]"»}]$/u.test(before) && /^[\p{L}\p{N}(«"]/u.test(out)) out = ` ${out}`;
-        if (/[\p{L}\p{N},.;:!?]$/u.test(out) && /^[\p{L}\p{N}(«{]/u.test(after)) out = `${out} `;
+        if (/[\p{L}\p{N})\]"»}”’]$/u.test(before) && /^[\p{L}\p{N}(«"]/u.test(out)) out = ` ${out}`;
+        if (/[\p{L}\p{N},.;:!?]$/u.test(out) && /^[\p{L}\p{N}(«{“‘]/u.test(after)) out = `${out} `;
         else if (/[,.;:!?]$/.test(out) && /^(?:<%|\{\{)/.test(after)) out = `${out} `;
         return out;
       });
