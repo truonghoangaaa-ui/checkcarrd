@@ -19,11 +19,11 @@ const rules = (content) => lintEjsEntry(content).issues.map((i) => i.rule);
 /* EJS lint                                                            */
 /* ------------------------------------------------------------------ */
 
-test('special decorator without @@always_enabled is CRITICAL and fixable', () => {
+test('special decorator without @@always_enabled is BLOCKER and fixable', () => {
   const res = lintEjsEntry("@@generate_before\n<% const x = await getwi('A'); %>");
   const dec = res.issues.find((i) => i.rule === 'DEC_ALWAYS');
   assert.ok(dec);
-  assert.equal(dec.severity, 'CRITICAL');
+  assert.equal(dec.severity, 'BLOCKER');
   assert.equal(dec.fixable, 'always_enabled');
   const fixed = addAlwaysEnabled("@@generate_before\n<% const x = await getwi('A'); %>");
   assert.match(fixed, /@@always_enabled/);
@@ -194,9 +194,9 @@ test('extractEnumComparisons: direct, reversed, alias, includes, switch; skips t
   assert.deepEqual(vals, ['stat_data.a=X', 'stat_data.c=Y', 'stat_data.k=P', 'stat_data.k=Q', 'stat_data.k=R']);
 });
 
-test('demo card passes QA with zero CRITICAL/MAJOR', () => {
+test('demo card passes QA with zero BLOCKER/MAJOR', () => {
   const qa = runFullQaAudit(normalizeCardData(createDemoCard()));
-  assert.equal(qa.counts.CRITICAL, 0, JSON.stringify(qa.issues.filter((i) => i.severity === 'CRITICAL')));
+  assert.equal(qa.counts.BLOCKER, 0, JSON.stringify(qa.issues.filter((i) => i.severity === 'BLOCKER')));
   assert.equal(qa.counts.MAJOR, 0, JSON.stringify(qa.issues.filter((i) => i.severity === 'MAJOR')));
 });
 
@@ -223,22 +223,16 @@ function brokenCard() {
   });
 }
 
-test('broken card: each QA.md category catches its planted error', () => {
+test('broken card: planted errors land in the right category', () => {
   const qa = runFullQaAudit(brokenCard());
   const codes = new Set(qa.issues.map((i) => `${i.category}:${i.code}`));
-  const has = (cat) => qa.issues.some((i) => i.category === cat);
-  assert.ok(has(0), 'QA0 truncation (odd ``` fence)');
-  assert.ok(has(1), 'QA1 CJK in first_mes');
-  assert.ok(has(2), 'QA2 initvar key not in schema');
-  assert.ok(has(3), 'QA3 enum value outside enum');
-  assert.ok(has(4), 'QA4 getwi case-mismatch title');
-  assert.ok(has(5), 'QA5 missing @@always_enabled');
-  assert.ok(has(6), 'QA6 [initvar] entry enabled');
-  assert.ok(codes.has('X:WORLD_LINK'));
+  for (const c of ['0:TRUNC_ENTRY', '3:NOT_IN_SCHEMA', '4:ENUM_INITVAR', '4:ENUM_COMPARE', '5:GETWI_MISS', '6:EJS_DEC_ALWAYS', 'X:INITVAR_ENABLED', 'X:WORLD_LINK']) assert.ok(codes.has(c), `${c} trong ${[...codes]}`);
+  assert.ok(qa.issues.some((i) => i.category === 7), 'QA7: chữ gốc trong first_mes');
   assert.equal(qa.passed, false);
   const md = formatQaMarkdownReport(brokenCard(), qa);
-  assert.match(md, /## Hạng mục 0 — TRUNCATION/);
-  assert.match(md, /\[Hạng mục 7\] Không phát hiện lỗi\./);
+  assert.match(md, /## Hạng mục 0 — Toàn vẹn cấu trúc/);
+  assert.match(md, /\[Hạng mục 1\] Không phát hiện lỗi\./);
+  assert.match(md, /\*\*\[Vị trí\]\*\*: WB id=1/);
 });
 
 test('issues are de-duplicated', () => {
@@ -252,7 +246,7 @@ test('applySafeFixes repairs always_enabled, world link and enabled [initvar]', 
   const changes = applySafeFixes(card);
   assert.deepEqual(changes.map((c) => c.kind).sort(), ['always_enabled', 'initvar_disable', 'world_link']);
   const qa = runFullQaAudit(card);
-  assert.ok(!qa.issues.some((i) => i.fix), 'no fixable issue left');
+  assert.ok(!qa.issues.some((i) => i.safeFix), 'no safely fixable issue left');
 });
 
 test('prose mentions of <UpdateVariable> are not truncation', () => {

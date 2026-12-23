@@ -42,6 +42,12 @@ test('embed → parsePngCardBuffer round-trips a full CCv3 card (Unicode, worldb
   assert.deepEqual(listCardChunks(png), ['chara', 'ccv3']);
 });
 
+test('file xuất chỉ có phần thuộc chuẩn card, không lẫn dữ liệu riêng của app', () => {
+  const card = normalizeCardData(createDemoCard(), { filename: 'a.json' });
+  Object.assign(card, { avatarUrl: 'blob:x', fileName: 'a.json', thRuntime: { scripts: [] } });
+  assert.deepEqual(Object.keys(JSON.parse(exportCardV3Json(card))), ['spec', 'spec_version', 'data']);
+});
+
 test('chara (V2) chunk carries a valid chara_card_v2 copy', () => {
   const card = JSON.parse(exportCardV3Json(normalizeCardData(createDemoCard())));
   const png = embedCardInPng(makePng(), card);

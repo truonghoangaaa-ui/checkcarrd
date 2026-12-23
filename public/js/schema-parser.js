@@ -17,6 +17,7 @@
  *   { kind: 'unknown' }
  */
 
+import { readSchemaScript, DYN } from './schema-ast.js';
 import { scanCode, findMatching, splitTopLevel, maskNonCode, parseLiteral, fuzzyKey } from './js-scan.js';
 
 const MAX_DEPTH = 40;
@@ -529,6 +530,8 @@ function parseSchemaUncached(scripts) {
   const schemaScripts = scripts.filter((s) => /registerMvuSchema|z\.object\s*\(/.test(s?.content || ''));
   const result = {
     hasSchema: schemaScripts.length > 0,
+    strings: null, // mọi chuỗi trong script schema — để biết giá trị lạ có được chuẩn hóa không
+    via: null,
     root: null,
     rootScriptId: null,
     rootScriptName: null,
@@ -537,6 +540,17 @@ function parseSchemaUncached(scripts) {
 
   for (const script of schemaScripts) {
     const code = String(script.content || '');
+    // AST trước (chính xác hơn); chỉ lùi về bộ đọc bằng văn bản khi code lỗi cú pháp hoặc viết quá lạ
+    const viaAst = readSchemaScript(code);
+    if (viaAst.root && countKnown(viaAst.root) > 0) {
+      result.root = viaAst.root;
+      result.rootScriptId = script.id ?? null;
+      result.rootScriptName = script.name || null;
+      result.confident = true;
+      result.strings = viaAst.strings;
+      result.via = 'ast';
+      break;
+    }
     const defs = collectDefinitions(code);
     const masked = maskNonCode(code);
     let rootExpr = null;
@@ -594,6 +608,14 @@ export function resolveSchemaPath(root, segments) {
     const seg = String(segments[i]);
     if (!node) return { status: 'unknown', node: null, failedAt: i };
     if (seg.startsWith('$')) return { status: 'ok', node: { kind: 'unknown' }, meta: true };
+    if (seg === DYN) {
+      // khóa chỉ biết lúc chạy: đi tiếp qua record/array, còn object nhiều khóa thì không kết luận được
+      if (node.kind === 'record') node = node.value;
+      else if (node.kind === 'array') node = node.element;
+      else return { status: 'unknown', node: null, failedAt: i };
+      dynamic = true;
+      continue;
+    }
     switch (node.kind) {
       case 'object': {
         if (node.children.has(seg)) {
@@ -602,6 +624,7 @@ export function resolveSchemaPath(root, segments) {
         }
         const fz = fuzzyKey(seg);
         const near = [...node.children.keys()].find((k) => fuzzyKey(k) === fz);
+        if (!near && (node.partial || node.loose)) return { status: 'unknown', node: null, failedAt: i };
         return {
           status: near ? 'mismatch' : 'missing',
           node: null,

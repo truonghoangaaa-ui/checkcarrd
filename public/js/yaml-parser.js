@@ -63,7 +63,7 @@ export function parseInitvarYaml(rawContent) {
     if (COLON_TRAP_CODES.has(e.code) || /Nested mappings are not allowed in compact mappings/.test(first)) {
       warnings.push({
         type: 'YAML_COLON_TRAP',
-        severity: 'CRITICAL',
+        severity: 'BLOCKER',
         line,
         message: `Dòng ${line}: Phát hiện bẫy YAML Colon Trap (giá trị chứa ": " chưa bọc ngoặc kép) -> "${src.slice(0, 60)}"`,
       });

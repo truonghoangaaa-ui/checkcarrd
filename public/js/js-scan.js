@@ -202,30 +202,6 @@ export function maskNonCode(code) {
   return out.join('');
 }
 
-/**
- * Extract all string literal values (single/double quoted, and template literals without ${})
- * with their start index.
- */
-export function extractStringLiterals(code) {
-  const src = String(code ?? '');
-  const out = [];
-  const masked = maskNonCode(src);
-  let i = 0;
-  while (i < src.length) {
-    const ch = src[i];
-    if ((ch === '"' || ch === "'" || ch === '`') && masked[i] === ' ') {
-      // start of a string literal (masked region begins here)
-      const endIdx = ch === '`' ? skipTemplate(src, i, src.length) : skipString(src, i, ch, src.length);
-      const raw = src.slice(i + 1, Math.max(i + 1, endIdx - 1));
-      out.push({ value: unescapeJs(raw), raw, quote: ch, index: i, dynamic: ch === '`' && raw.includes('${') });
-      i = endIdx;
-      continue;
-    }
-    i++;
-  }
-  return out;
-}
-
 function unescapeJs(s) {
   return s.replace(/\\(u\{[0-9a-fA-F]+\}|u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2}|.)/g, (m, g) => {
     if (g[0] === 'u') {

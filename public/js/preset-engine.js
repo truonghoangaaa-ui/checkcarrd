@@ -205,8 +205,8 @@ export function checkPreset(preset) {
   const loc = (o) => `#${o.index + 1} "${o.name}"`;
 
   /* --- Cấu trúc --- */
-  if (!preset.ordered.length) push('structure', 'CRITICAL', 'NO_ORDER', 'Không có prompt_order', 'Preset không có danh sách thứ tự — ST sẽ không biết gửi prompt nào.');
-  for (const id of preset.duplicates) push('structure', 'CRITICAL', 'DUP_PROMPT', `Trùng identifier "${id}" trong prompts`, 'Hai prompt cùng identifier: ST chỉ dùng một, nội dung kia bị bỏ.', { promptId: id });
+  if (!preset.ordered.length) push('structure', 'BLOCKER', 'NO_ORDER', 'Không có prompt_order', 'Preset không có danh sách thứ tự — ST sẽ không biết gửi prompt nào.');
+  for (const id of preset.duplicates) push('structure', 'BLOCKER', 'DUP_PROMPT', `Trùng identifier "${id}" trong prompts`, 'Hai prompt cùng identifier: ST chỉ dùng một, nội dung kia bị bỏ.', { promptId: id });
   for (const id of [...new Set(preset.orderDuplicates)]) push('structure', 'MAJOR', 'DUP_ORDER', `"${id}" xuất hiện nhiều lần trong prompt_order`, 'Prompt có thể bị gửi lặp hoặc bật/tắt không như ý.', { promptId: id });
   for (const o of preset.ordered.filter((x) => x.missing)) {
     push('structure', o.enabled ? 'MAJOR' : 'MINOR', 'ORDER_MISSING', `prompt_order trỏ tới "${o.identifier}" nhưng không có prompt này`, `Vị trí ${loc(o)}${o.enabled ? ' đang bật' : ''} — mục rỗng, có thể do xóa prompt mà quên dọn thứ tự.`, { promptId: o.identifier });
@@ -219,8 +219,8 @@ export function checkPreset(preset) {
   /* --- Marker --- */
   const markerState = (id) => preset.ordered.find((o) => o.identifier === id);
   const ch = markerState('chatHistory');
-  if (!ch) push('markers', 'CRITICAL', 'NO_CHAT_HISTORY', 'Thiếu marker Lịch sử chat (chatHistory)', 'Không có chatHistory trong thứ tự → lịch sử hội thoại không được gửi cho model.');
-  else if (!ch.enabled) push('markers', 'CRITICAL', 'CHAT_HISTORY_OFF', 'Marker Lịch sử chat đang tắt', 'Model sẽ không thấy các lượt chat trước.', { promptId: 'chatHistory' });
+  if (!ch) push('markers', 'BLOCKER', 'NO_CHAT_HISTORY', 'Thiếu marker Lịch sử chat (chatHistory)', 'Không có chatHistory trong thứ tự → lịch sử hội thoại không được gửi cho model.');
+  else if (!ch.enabled) push('markers', 'BLOCKER', 'CHAT_HISTORY_OFF', 'Marker Lịch sử chat đang tắt', 'Model sẽ không thấy các lượt chat trước.', { promptId: 'chatHistory' });
   for (const id of ['worldInfoBefore', 'worldInfoAfter']) {
     const m = markerState(id);
     if (!m) push('markers', 'MAJOR', 'NO_WI_MARKER', `Thiếu marker ${MARKERS[id]} (${id})`, 'Entry Worldbook ở vị trí này sẽ không được chèn vào prompt.');
@@ -292,7 +292,7 @@ export function checkPreset(preset) {
     try {
       re = parseSTRegex(r.findRegex);
     } catch (err) {
-      push('regex', 'CRITICAL', 'REGEX_INVALID', `Regex "${r.scriptName}" không biên dịch được`, err.message, where);
+      push('regex', 'BLOCKER', 'REGEX_INVALID', `Regex "${r.scriptName}" không biên dịch được`, err.message, where);
     }
     if (re) {
       const ms = measureRegexTime(re);
@@ -309,12 +309,12 @@ export function checkPreset(preset) {
   preset.scripts.forEach((sc, idx) => {
     if (sc.enabled === false || isThirdPartyBundle(sc.content)) return;
     const err = checkScriptSyntax(sc.content || '');
-    if (err) push('scripts', 'CRITICAL', 'SCRIPT_SYNTAX', `Script "${sc.name || idx}" lỗi cú pháp`, err, { location: `Script #${idx + 1} "${sc.name || ''}"` });
+    if (err) push('scripts', 'BLOCKER', 'SCRIPT_SYNTAX', `Script "${sc.name || idx}" lỗi cú pháp`, err, { location: `Script #${idx + 1} "${sc.name || ''}"` });
   });
 
-  const counts = { CRITICAL: 0, MAJOR: 0, MINOR: 0, INFO: 0 };
+  const counts = { BLOCKER: 0, MAJOR: 0, MINOR: 0, INFO: 0 };
   issues.forEach((i) => counts[i.severity]++);
-  return { issues, counts, passed: counts.CRITICAL === 0 && counts.MAJOR === 0 };
+  return { issues, counts, passed: counts.BLOCKER === 0 && counts.MAJOR === 0 };
 }
 
 /* ------------------------------------------------------------------ */

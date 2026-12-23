@@ -281,7 +281,8 @@ const WorldSchema = z.object({
     Bạc: z.coerce.number().transform(v => _.clamp(v, 0, 999999)),
     Giai_đoạn_sự_kiện: z.coerce.number().transform(v => _.clamp(v, 1, 3)),
     Túi_đồ: z.array(z.string())
-  })
+  }),
+  _Phiên_bản: z.string().prefault('1.0.0')
 });
 
 registerMvuSchema(WorldSchema);`,

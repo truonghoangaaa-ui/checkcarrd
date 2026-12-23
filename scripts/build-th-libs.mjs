@@ -49,4 +49,15 @@ await build({
   banner: { js: '/* yaml 2 (eemeli/yaml) — build: node scripts/build-th-libs.mjs */' },
   outfile: 'public/vendor/yaml.js',
 });
+// Bộ phân tích cú pháp JS (AST) cho engine QA
+await build({
+  stdin: { contents: "export { parse, tokenizer } from 'acorn';", resolveDir: process.cwd(), loader: 'js' },
+  bundle: true,
+  minify: true,
+  format: 'esm',
+  target: 'es2020',
+  legalComments: 'none',
+  banner: { js: '/* acorn 8 (MIT) — build: node scripts/build-th-libs.mjs */' },
+  outfile: 'public/vendor/acorn.js',
+});
 console.log('ok');

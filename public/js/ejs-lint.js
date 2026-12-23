@@ -11,6 +11,7 @@
  */
 
 import { maskNonCode, findMatching, splitTopLevel, parseLiteral, checkJsSyntax, lineOf } from './js-scan.js';
+import { analyzeJs, ejsToInplaceJs, blankHeader, lineIndex, DYN } from './js-ast.js';
 
 export const SPECIAL_DECORATORS = [
   'initial_variables',
@@ -38,6 +39,7 @@ export const KNOWN_DECORATORS = new Set([
 /** Async ST-Prompt-Template APIs that must be awaited */
 export const ASYNC_APIS = [
   'getwi',
+  'getWorldInfo',
   'activewi',
   'getchar',
   'getCharData',
@@ -321,14 +323,14 @@ export function extractWorldInfoRefs(code) {
   const src = String(code ?? '');
   const masked = maskNonCode(src);
   const out = [];
-  for (const c of callArgs(src, masked, 'getwi|activewi')) {
+  for (const c of callArgs(src, masked, 'getwi|getWorldInfo|activewi|activateWorldInfo')) {
     if (c.isDefinition || !c.args.length) continue;
     const args = c.args;
     const isObj = (a) => a?.startsWith('{');
     let titleArg;
     let bookArg = null;
     if (args.length === 1) titleArg = args[0];
-    else if (c.name === 'getwi') {
+    else if (c.name === 'getwi' || c.name === 'getWorldInfo') {
       if (isObj(args[1])) titleArg = args[0];
       else {
         bookArg = args[0];
@@ -395,7 +397,7 @@ export function lintEjsEntry(content) {
   if (specials.length && !hasAlways) {
     issues.push({
       rule: 'DEC_ALWAYS',
-      severity: 'CRITICAL',
+      severity: 'BLOCKER',
       line: header.decorators[0].line,
       message: `Entry dùng @@${specials.join(', @@')} nhưng thiếu @@always_enabled — Prompt Template sẽ bỏ qua âm thầm (lore tĩnh vẫn chạy nên rất khó phát hiện).`,
       suggestion: `Thêm dòng "@@always_enabled" ngay dưới "@@${specials[0]}" (không chèn dòng trống).`,
@@ -405,7 +407,7 @@ export function lintEjsEntry(content) {
   if (decoratorNames.includes('preprocessing') && (decoratorNames.includes('generate_before') || decoratorNames.includes('generate_after'))) {
     issues.push({
       rule: 'DEC_MIX',
-      severity: 'CRITICAL',
+      severity: 'BLOCKER',
       line: header.decorators[0].line,
       message: 'Gộp @@preprocessing với @@generate_before/after trong cùng entry — @@preprocessing sẽ bị bỏ qua.',
       suggestion: 'Tách thành 2 entry riêng: một entry @@preprocessing + @@always_enabled, một entry @@generate_before + @@always_enabled.',
@@ -415,7 +417,7 @@ export function lintEjsEntry(content) {
     const isSpecialish = SPECIAL_DECORATORS.includes(mp.name) || mp.name === 'always_enabled';
     issues.push({
       rule: 'DEC_PLACEMENT',
-      severity: isSpecialish ? 'CRITICAL' : 'MAJOR',
+      severity: isSpecialish ? 'BLOCKER' : 'MAJOR',
       line: mp.line,
       message: `Decorator "@@${mp.name}" ở dòng ${mp.line} nằm ngoài khối decorator đầu entry (có dòng trống hoặc nội dung chen giữa) — sẽ không có tác dụng và bị in ra như văn bản.`,
       suggestion: 'Đưa toàn bộ decorator lên đầu entry, mỗi dòng một decorator, không có dòng trống giữa chúng.',
@@ -436,93 +438,121 @@ export function lintEjsEntry(content) {
   const isInitialVars = decoratorNames.includes('initial_variables');
   const compiled = compileEjs(text);
   for (const e of compiled.errors) {
-    issues.push({ rule: '5a', severity: 'CRITICAL', line: e.line, message: e.message, suggestion: 'Đóng thẻ đúng cặp: <% … %>, <%_ … _%>, <%- … %>, <%= … %>.' });
+    issues.push({ rule: '5a', severity: 'BLOCKER', line: e.line, message: e.message, suggestion: 'Đóng thẻ đúng cặp: <% … %>, <%_ … _%>, <%- … %>, <%= … %>.' });
   }
 
-  /* ---------- JS syntax (QA 5e / 6d) ---------- */
+  /* ---------- Cú pháp JS + phân tích AST (vị trí trong AST = vị trí trong entry) ---------- */
+  let js = null;
+  let syntaxErr = null;
   if (!isInitialVars && compiled.errors.length === 0) {
-    const syntaxErr = checkJsSyntax(compiled.code, EJS_RUNTIME_NAMES);
+    const inplace = ejsToInplaceJs(blankHeader(text, header.bodyStartLine));
+    const res = analyzeJs(inplace, { sourceType: 'script', ejs: true });
+    js = res.js;
+    // trình biên dịch EJS thật mới là chuẩn; AST giúp chỉ đúng ký tự sai
+    syntaxErr = checkJsSyntax(compiled.code, EJS_RUNTIME_NAMES);
     if (syntaxErr) {
-      const culprit = locateSyntaxError(compiled.blocks);
       const spaced = findSpacedIdentifier(compiled.blocks);
       if (spaced) {
+        const pos = text.indexOf(spaced.decl);
         issues.push({
           rule: '5e',
-          severity: 'CRITICAL',
-          line: spaced.line,
+          severity: 'BLOCKER',
+          line: pos >= 0 ? lineOf(text, pos) : spaced.line,
+          pos: pos >= 0 ? pos : null,
+          len: spaced.decl.length,
           message: `Tên biến JS có dấu cách: "${spaced.decl}" (thường do dịch tự động đè vào code) → SyntaxError, toàn bộ entry không chạy.`,
           suggestion: `Đổi thành định danh hợp lệ, ví dụ "${spaced.fixed}".`,
         });
       } else {
+        const culprit = res.error ? null : locateSyntaxError(compiled.blocks);
         issues.push({
           rule: '5x',
-          severity: 'CRITICAL',
-          line: culprit?.line ?? null,
-          message: `Lỗi cú pháp JavaScript trong EJS: ${syntaxErr}${culprit ? ` (khối thẻ bắt đầu ở dòng ${culprit.line}: "${culprit.snippet}")` : ''}.`,
-          suggestion: 'Sửa cú pháp JS trong các thẻ <% %>. Lỗi này khiến Prompt Template bỏ qua toàn bộ entry.',
+          severity: 'BLOCKER',
+          line: res.error ? lineOf(text, res.error.pos) : culprit?.line ?? null,
+          pos: res.error ? res.error.pos : null,
+          len: 1,
+          message: `Lỗi cú pháp JavaScript trong EJS: ${res.error ? res.error.message : syntaxErr}${culprit ? ` (khối thẻ bắt đầu ở dòng ${culprit.line}: "${culprit.snippet}")` : ''}.`,
+          suggestion: res.error?.atEnd ? 'Thiếu "<% } %>" đóng khối if/for, hoặc entry bị cắt cụt — thêm phần còn thiếu ở cuối.' : 'Sửa cú pháp JS trong các thẻ <% %>. Lỗi này khiến Prompt Template bỏ qua toàn bộ entry.',
         });
       }
     }
   }
 
-  const jsBlocks = compiled.blocks.filter((b) => b.flag !== '#');
-  const jsJoined = jsBlocks.map((b) => b.js).join('\n;\n');
-  // Map an index in jsJoined back to the source line (precomputed, O(log n) per lookup)
-  const lineTable = [];
-  {
-    let acc = 0;
+  const idx = lineIndex(text);
+  const at = (node, max = 160) => ({ line: idx.lineAt(node.start), pos: node.start, len: Math.min(node.end - node.start, max) });
+  let varRefs = [];
+  let wiRefs = [];
+  let topDecls = [];
+
+  if (js) {
+    lintLogic(js, issues, at, compiled, idx);
+    varRefs = js
+      .varAccesses()
+      .filter((a) => a.leaf)
+      .map((a) => ({
+        fn: a.fn,
+        path: a.path.includes(DYN) ? null : `${a.prefixed ? 'stat_data.' : ''}${a.path.join('.')}`,
+        segs: a.path,
+        prefixed: a.prefixed,
+        dynamic: a.path.includes(DYN),
+        hasDefault: a.hasDefault,
+        mode: a.mode,
+        fallback: a.fallback,
+        index: a.pos,
+        line: idx.lineAt(a.pos),
+      }));
+    wiRefs = js.worldbookLookups().map((r) => ({ ...r, raw: r.titleNode ? js.text(r.titleNode, 60) : r.title, index: r.pos, line: idx.lineAt(r.pos) }));
+    if (!decoratorNames.includes('private')) topDecls = js.topLevelDecls();
+  } else {
+    // code hỏng cú pháp: vẫn dò tham chiếu bằng văn bản để các mục đối chiếu khác không bị mù
+    const jsBlocks = compiled.blocks.filter((b) => b.flag !== '#');
     for (const b of jsBlocks) {
-      let line = b.line;
-      lineTable.push([acc, line]);
-      for (let i = 0; i < b.js.length; i++) {
-        if (b.js.charCodeAt(i) === 10) lineTable.push([acc + i + 1, ++line]);
-      }
-      acc += b.js.length + 3;
+      for (const r of extractVarRefs(b.js)) varRefs.push({ ...r, line: b.line + lineOf(b.js, r.index) - 1 });
+      for (const r of extractWorldInfoRefs(b.js)) wiRefs.push({ ...r, line: b.line + lineOf(b.js, r.index) - 1 });
     }
   }
-  const blockLineAt = (idx) => {
-    let lo = 0;
-    let hi = lineTable.length - 1;
-    if (hi < 0) return null;
-    while (lo < hi) {
-      const mid = (lo + hi + 1) >> 1;
-      if (lineTable[mid][0] <= idx) lo = mid;
-      else hi = mid - 1;
-    }
-    return lineTable[lo][1];
-  };
-  const masked = maskNonCode(jsJoined);
-
-  /* ---------- await for async APIs (QA 5d) ---------- */
-  const asyncRe = ASYNC_APIS.join('|');
-  for (const c of callArgs(jsJoined, masked, asyncRe)) {
-    if (c.isDefinition) continue;
-    const awaited = /await\s*(\(\s*)?$/.test(c.before) || /^\s*\.\s*then\b/.test(c.after);
-    if (!awaited) {
-      issues.push({
-        rule: '5d',
-        severity: c.name === 'getwi' || c.name === 'activewi' ? 'CRITICAL' : 'MAJOR',
-        line: blockLineAt(c.index),
-        message: `Gọi ${c.name}(${c.argText.slice(0, 50)}) không có "await" → in ra "[object Promise]" thay vì nội dung.`,
-        suggestion: `Dùng "await ${c.name}(…)" — ví dụ print(await getwi('Tên_mục')) hoặc <%- await getwi('Tên_mục') %>.`,
-      });
-    }
+  // Macro trong phần chữ: {{getvar::path}} / {{format_message_variable::path}}
+  for (const mm of text.matchAll(/\{\{(?:getvar|format_message_variable|format_chat_variable)::([^}]+)\}\}/g)) {
+    varRefs.push({ fn: 'macro', path: mm[1].trim(), dynamic: false, hasDefault: true, line: lineOf(text, mm.index) });
   }
 
-  /* ---------- <%= await getwi(...) %> escapes HTML ---------- */
+  return { isEjs: true, decorators: decoratorNames, issues, varRefs, wiRefs, compiled, topDecls: [...new Set(topDecls)], js };
+}
+
+/* ------------------------------------------------------------------ */
+/* Kiểm tra logic trên AST                                              */
+/* ------------------------------------------------------------------ */
+
+function lintLogic(js, issues, at, compiled, idx) {
+  /* thiếu await */
+  for (const c of js.calls) {
+    if (c.type !== 'CallExpression' || c.callee.type !== 'Identifier') continue;
+    const name = c.callee.name;
+    if (!ASYNC_APIS.includes(name) || js.bindingOf(c.callee) || js._isAwaited(c)) continue;
+    const args = js.code.slice(c.arguments[0]?.start ?? c.end - 1, c.end - 1).replace(/\s+/g, ' ').trim();
+    issues.push({
+      rule: '5d',
+      severity: 'MAJOR',
+      ...at(c),
+      message: `Gọi ${name}(${args.slice(0, 50)}) không có "await" → in ra "[object Promise]" thay vì nội dung.`,
+      suggestion: `Dùng "await ${name}(…)" — ví dụ print(await getwi('Tên_mục')) hoặc <%- await getwi('Tên_mục') %>.`,
+    });
+  }
+
+  /* <%= escape HTML · <% getwi() %> không in kết quả */
   for (const b of compiled.blocks) {
-    if (b.flag === '=' && /\bgetwi\s*\(/.test(b.js)) {
+    if (b.flag === '=' && /\b(?:getwi|getWorldInfo)\s*\(/.test(b.js)) {
       issues.push({
-        rule: '5d',
+        rule: '5p',
         severity: 'MINOR',
         line: b.line,
         message: 'Dùng "<%=" để in nội dung getwi() — "<%=" escape HTML (< > & ") nên thẻ XML/HTML trong lore bị biến dạng.',
         suggestion: 'Đổi sang "<%- await getwi(…) %>" hoặc print(await getwi(…)).',
       });
     }
-    if (b.flag === '' && /^\s*(?:await\s+)?getwi\s*\([^)]*\)\s*;?\s*$/.test(b.js)) {
+    if (b.flag === '' && /^\s*(?:await\s+)?(?:getwi|getWorldInfo)\s*\([^)]*\)\s*;?\s*$/.test(b.js)) {
       issues.push({
-        rule: '5d',
+        rule: '5p',
         severity: 'MAJOR',
         line: b.line,
         message: `Thẻ thực thi "<% ${b.js.trim()} %>" chỉ gọi getwi() mà không in kết quả — nội dung entry đích sẽ không vào prompt.`,
@@ -531,96 +561,48 @@ export function lintEjsEntry(content) {
     }
   }
 
-  /* ---------- Static branches (QA 5b) ---------- */
-  const condRe = /(^|[^\p{L}\p{N}_$.])(if|while)\s*\(/gu;
-  let cm;
-  while ((cm = condRe.exec(masked)) !== null) {
-    const open = cm.index + cm[0].length - 1;
-    const close = findMatching(jsJoined, open);
-    if (close === -1) continue;
-    const cond = jsJoined.slice(open + 1, close).trim();
-    if (/^(true|false|0|1|null|undefined|''|""|!0|!1)$/.test(cond)) {
+  /* điều kiện tĩnh, gán nhầm */
+  for (const n of js.nodes) {
+    if (n.type !== 'IfStatement' && n.type !== 'WhileStatement' && n.type !== 'ConditionalExpression') continue;
+    const test = n.test;
+    const src = js.code.slice(test.start, test.end).replace(/\s+/g, ' ');
+    const kw = n.type === 'WhileStatement' ? 'while' : n.type === 'IfStatement' ? 'if' : '?:';
+    if (test.type === 'AssignmentExpression' && test.operator === '=' && n.type !== 'WhileStatement') {
       issues.push({
         rule: '5b',
         severity: 'MAJOR',
-        line: blockLineAt(cm.index),
-        message: `Điều kiện tĩnh "${cm[2]} (${cond})" — nhánh luôn ${/^(true|1|!0)$/.test(cond) ? 'chạy' : 'bị bỏ qua'}.`,
-        suggestion: 'Thay bằng điều kiện thật dựa trên getvar(...) hoặc xóa nhánh chết.',
+        ...at(test),
+        message: `Điều kiện "${kw} (${src.slice(0, 60)})" dùng phép gán "=" thay vì so sánh "===" — luôn đúng/sai và còn ghi đè biến.`,
+        suggestion: 'Đổi "=" thành "===" (hoặc "==").',
       });
-    } else {
-      const assign = hasTopLevelAssignment(cond);
-      if (assign) {
-        issues.push({
-          rule: '5b',
-          severity: 'CRITICAL',
-          line: blockLineAt(cm.index),
-          message: `Điều kiện "${cm[2]} (${cond.slice(0, 60)})" dùng phép gán "=" thay vì so sánh "===" — luôn đúng/sai và còn ghi đè biến.`,
-          suggestion: 'Đổi "=" thành "===" (hoặc "==").',
-        });
-      }
+      continue;
     }
+    const lit = test.type === 'Literal' && !test.regex ? Boolean(test.value) : test.type === 'Identifier' && test.name === 'undefined' ? false : test.type === 'UnaryExpression' && test.operator === '!' && test.argument.type === 'Literal' ? !test.argument.value : null;
+    if (lit === null || (n.type === 'WhileStatement' && lit)) continue;
+    issues.push({
+      rule: '5b',
+      sub: lit ? 'always' : 'never',
+      severity: lit ? 'MINOR' : 'MAJOR',
+      ...at(n.type === 'IfStatement' ? { start: n.start, end: test.end + 1 } : test),
+      message: lit ? `Điều kiện "${kw} (${src})" luôn đúng — khối if thừa, nội dung lúc nào cũng được in.` : `Điều kiện "${kw} (${src})" luôn sai — nội dung trong nhánh này không bao giờ vào prompt.`,
+      suggestion: lit ? 'Bỏ cặp <% if (true) { %> … <% } %> cho gọn, hoặc thay bằng điều kiện thật.' : 'Thay bằng điều kiện thật dựa trên getvar(…), hoặc xóa nhánh chết.',
+    });
   }
 
-  /* ---------- TDZ: let/const read before declaration in the SAME block (QA 5c) ---------- */
-  const blockOf = innermostBlockIndex(masked);
-  const declRe = /(^|[^\p{L}\p{N}_$.])(let|const)\s+([\p{L}_$][\p{L}\p{N}_$]*)\s*=/gu;
-  // index every identifier occurrence once (not property access, not object key)
-  const occurrences = new Map();
-  for (const om of masked.matchAll(/(^|[^\p{L}\p{N}_$.])([\p{L}_$][\p{L}\p{N}_$]*)(?![\p{L}\p{N}_$])/gu)) {
-    const at = om.index + om[1].length;
-    if (/^\s*:(?!:)/.test(masked.slice(at + om[2].length, at + om[2].length + 3))) continue;
-    if (!occurrences.has(om[2])) occurrences.set(om[2], []);
-    occurrences.get(om[2]).push(at);
-  }
-  let dm;
-  while ((dm = declRe.exec(masked)) !== null) {
-    const name = dm[3];
-    const declIdx = dm.index + dm[1].length;
-    const scope = blockOf[declIdx];
-    // for (let i …) binds inside the loop header — not comparable with uses before the loop
-    if (/for\s*\(\s*$/.test(masked.slice(Math.max(0, declIdx - 12), declIdx))) continue;
-    for (const useIdx of occurrences.get(name) || []) {
-      if (useIdx >= declIdx) break;
-      if (useIdx <= scope || blockOf[useIdx] !== scope) continue;
-      if (/typeof\s*$/.test(masked.slice(Math.max(0, useIdx - 12), useIdx))) continue;
-      issues.push({
-        rule: '5c',
-        severity: 'CRITICAL',
-        line: blockLineAt(useIdx),
-        message: `Biến "${name}" được đọc trước khi khai báo bằng ${dm[2]} (dòng ${blockLineAt(declIdx)}) trong cùng khối → ReferenceError (TDZ).`,
-        suggestion: `Đưa khai báo "${dm[2]} ${name} = …" lên trước lần dùng đầu tiên.`,
-      });
-      break;
-    }
+  /* đọc trước khi khai báo */
+  for (const t of js.findTdz()) {
+    issues.push({
+      rule: '5c',
+      severity: 'BLOCKER',
+      line: idx.lineAt(t.pos),
+      pos: t.pos,
+      len: t.name.length,
+      message: `Biến "${t.name}" được đọc trước khi khai báo bằng ${t.kind} (dòng ${idx.lineAt(t.declPos)}) trong cùng phạm vi → ReferenceError, entry dừng tại đây.`,
+      suggestion: `Đưa khai báo "${t.kind} ${t.name} = …" lên trước lần dùng đầu tiên.`,
+    });
   }
 
-  /* ---------- Top-level let/const/class (cross-entry duplicates are checked in qa-engine) ---------- */
-  const topDecls = [];
-  if (!decoratorNames.includes('private')) {
-    const depthAt = new Int32Array(masked.length + 1);
-    let depth = 0;
-    for (let i = 0; i < masked.length; i++) {
-      const ch = masked[i];
-      if (ch === '{' || ch === '(' || ch === '[') depth++;
-      else if (ch === '}' || ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
-      depthAt[i + 1] = depth;
-    }
-    for (const x of masked.matchAll(/(^|[^\p{L}\p{N}_$.])(let|const|class)\s+([\p{L}_$][\p{L}\p{N}_$]*)/gu)) {
-      if (depthAt[x.index + x[1].length] === 0) topDecls.push(x[3]);
-    }
-  }
-
-  const varRefs = extractVarRefs(jsJoined).map((r) => ({ ...r, line: blockLineAt(r.index) }));
-  // Macros in plain text: {{getvar::path}} / {{format_message_variable::path}}
-  for (const mm of text.matchAll(/\{\{(?:getvar|format_message_variable|format_chat_variable)::([^}]+)\}\}/g)) {
-    varRefs.push({ fn: 'macro', path: mm[1].trim(), dynamic: false, hasDefault: true, line: lineOf(text, mm.index) });
-  }
-  const wiRefs = extractWorldInfoRefs(jsJoined).map((r) => ({ ...r, line: blockLineAt(r.index) }));
-
-  /* ---------- Stage controller gaps/overlaps (QA 7c) ---------- */
-  for (const st of findStageChainProblems(compiled.code)) issues.push(st);
-
-  return { isEjs: true, decorators: decoratorNames, issues, varRefs, wiRefs, compiled, topDecls: [...new Set(topDecls)] };
+  for (const st of findStageProblems(js)) issues.push({ ...st, ...at(st.node), node: undefined });
 }
 
 const LINT_CACHE = new Map();
@@ -635,41 +617,6 @@ export function lintEjsEntryCached(content) {
   if (LINT_CACHE.size >= LINT_CACHE_LIMIT) LINT_CACHE.delete(LINT_CACHE.keys().next().value);
   LINT_CACHE.set(key, res);
   return res;
-}
-
-/** For each index, the index of the innermost enclosing "{" block or -1. Input must be masked code. */
-function innermostBlockIndex(masked) {
-  const out = new Int32Array(masked.length + 1);
-  const stack = [];
-  for (let i = 0; i < masked.length; i++) {
-    out[i] = stack.length ? stack[stack.length - 1] : -1;
-    const ch = masked[i];
-    if (ch === '{') stack.push(i);
-    else if (ch === '}') stack.pop();
-  }
-  out[masked.length] = stack.length ? stack[stack.length - 1] : -1;
-  return out;
-}
-
-/** True when an assignment "=" appears at bracket depth 0 of a condition (if (x = 5)). */
-function hasTopLevelAssignment(cond) {
-  const m = maskNonCode(cond);
-  let depth = 0;
-  for (let i = 0; i < m.length; i++) {
-    const ch = m[i];
-    if (ch === '(' || ch === '[' || ch === '{') depth++;
-    else if (ch === ')' || ch === ']' || ch === '}') depth--;
-    else if (ch === '=' && depth === 0) {
-      const prev = m[i - 1] || '';
-      const next = m[i + 1] || '';
-      if (next === '=' || next === '>' || '=!<>+-*/%&|^?'.includes(prev)) {
-        if (next === '=') i++;
-        continue;
-      }
-      return true;
-    }
-  }
-  return false;
 }
 
 function locateSyntaxError(blocks) {
@@ -696,137 +643,173 @@ function findSpacedIdentifier(blocks) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Stage controller analysis                                            */
+/* Bộ điều khiển giai đoạn (Stage / Phase controller)                   */
 /* ------------------------------------------------------------------ */
 
-function parseComparison(expr) {
-  // SUBJ op NUM  |  NUM op SUBJ
-  const t = expr.trim().replace(/^\(+|\)+$/g, '').trim();
-  const num = '(-?\\d+(?:\\.\\d+)?)';
-  let m = t.match(new RegExp(`^(.+?)\\s*(<=|>=|<|>|===|==)\\s*${num}$`));
-  if (m) return { subj: m[1].replace(/\s+/g, ''), op: m[2], n: Number(m[3]) };
-  m = t.match(new RegExp(`^${num}\\s*(<=|>=|<|>|===|==)\\s*(.+)$`));
-  if (m) {
-    const flip = { '<': '>', '>': '<', '<=': '>=', '>=': '<=', '===': '===', '==': '==' }[m[2]];
-    return { subj: m[3].replace(/\s+/g, ''), op: flip, n: Number(m[1]) };
-  }
-  return null;
+const FLIP = { '<': '>', '>': '<', '<=': '>=', '>=': '<=', '===': '===', '==': '==' };
+
+/** Tên chủ thể so sánh: ưu tiên đường dẫn stat_data để nhận ra cùng một biến dưới nhiều tên. */
+function subjectOf(js, node) {
+  const v = js.valueOf(node);
+  if (v?.k === 'stat') return { key: `stat_data.${v.p.join('.')}`, label: js.text(node, 60) };
+  const src = js.text(node, 200).replace(/\s+/g, '');
+  return { key: src, label: js.text(node, 60).replace(/\s+/g, ' ') };
 }
 
-function condToInterval(cond) {
-  const parts = splitTopLevel(cond.replace(/&&/g, '\u0001'), '\u0001');
-  let subj = null;
-  let lo = -Infinity;
-  let loInc = false;
-  let hi = Infinity;
-  let hiInc = false;
+/** a >= 10 && a < 20 → khoảng; null nếu điều kiện có gì khác. */
+function condToInterval(js, test) {
+  const parts = [];
+  const flat = (n) => (n.type === 'LogicalExpression' && n.operator === '&&' ? (flat(n.left), flat(n.right)) : parts.push(n));
+  flat(test);
+  const iv = { key: null, label: '', lo: -Infinity, loInc: false, hi: Infinity, hiInc: false };
   for (const p of parts) {
-    const c = parseComparison(p.text);
-    if (!c) return null;
-    if (subj && subj !== c.subj) return null;
-    subj = c.subj;
-    if (c.op === '<') [hi, hiInc] = c.n < hi || (c.n === hi && !hiInc) ? [c.n, false] : [hi, hiInc];
-    else if (c.op === '<=') [hi, hiInc] = c.n < hi ? [c.n, true] : [hi, hiInc];
-    else if (c.op === '>') [lo, loInc] = c.n > lo || (c.n === lo && loInc) ? [c.n, false] : [lo, loInc];
-    else if (c.op === '>=') [lo, loInc] = c.n > lo ? [c.n, true] : [lo, loInc];
-    else {
-      lo = hi = c.n;
-      loInc = hiInc = true;
+    if (p.type !== 'BinaryExpression' || !FLIP[p.operator]) return null;
+    const l = js.constOf(p.left);
+    const r = js.constOf(p.right);
+    let op = p.operator;
+    let num;
+    let subj;
+    if (typeof r === 'number' && l === undefined) [num, subj] = [r, p.left];
+    else if (typeof l === 'number' && r === undefined) [num, subj, op] = [l, p.right, FLIP[op]];
+    else return null;
+    const s = subjectOf(js, subj);
+    if (iv.key !== null && iv.key !== s.key) return null;
+    iv.key = s.key;
+    iv.label = s.label;
+    if (op === '<' && num <= iv.hi) [iv.hi, iv.hiInc] = [num, false];
+    else if (op === '<=' && num < iv.hi) [iv.hi, iv.hiInc] = [num, true];
+    else if (op === '>' && num >= iv.lo) [iv.lo, iv.loInc] = [num, false];
+    else if (op === '>=' && num > iv.lo) [iv.lo, iv.loInc] = [num, true];
+    else if (op === '===' || op === '==') {
+      iv.lo = iv.hi = num;
+      iv.loInc = iv.hiInc = true;
     }
   }
-  return subj ? { subj, lo, loInc, hi, hiInc } : null;
+  return iv.key === null ? null : iv;
 }
 
 function fmtInterval(iv) {
-  const l = iv.lo === -Infinity ? '(-∞' : `${iv.loInc ? '[' : '('}${iv.lo}`;
-  const h = iv.hi === Infinity ? '+∞)' : `${iv.hi}${iv.hiInc ? ']' : ')'}`;
-  return `${l}, ${h}`;
+  if (iv.lo === iv.hi) return `= ${iv.lo}`;
+  if (iv.lo === -Infinity) return `${iv.hiInc ? '≤' : '<'} ${iv.hi}`;
+  if (iv.hi === Infinity) return `${iv.loInc ? '≥' : '>'} ${iv.lo}`;
+  return `${iv.loInc ? '' : 'trên '}${iv.lo}–${iv.hiInc ? '' : 'dưới '}${iv.hi}`;
+}
+
+const isEmptyInterval = (iv) => iv.lo > iv.hi || (iv.lo === iv.hi && !(iv.loInc && iv.hiInc));
+/** Biến giai đoạn là số nguyên (hảo cảm 0–100…): đổi sang biên nguyên để so sánh. */
+const intLo = (iv) => (iv.lo === -Infinity ? -Infinity : iv.loInc ? Math.ceil(iv.lo) : Math.floor(iv.lo) + 1);
+const intHi = (iv) => (iv.hi === Infinity ? Infinity : iv.hiInc ? Math.floor(iv.hi) : Math.ceil(iv.hi) - 1);
+
+function coveredBy(iv, list) {
+  let from = intLo(iv);
+  const to = intHi(iv);
+  const sorted = list.map((x) => [intLo(x), intHi(x)]).sort((a, b) => a[0] - b[0]);
+  for (const [a, b] of sorted) {
+    if (a > from) return false;
+    if (b >= to) return true;
+    from = Math.max(from, b + 1);
+  }
+  return false;
 }
 
 /**
- * Smallest integer x left uncovered between prev's upper bound (a, aInc) and next's lower bound (b, bInc),
- * or null when the gap contains no integer (values are assumed to be integers, e.g. Hảo cảm 0..100).
+ * Khoảng hở, chồng lấn và nhánh không bao giờ tới của các mốc số.
+ * Xét cả chuỗi if / else-if lẫn các khối if đứng cạnh nhau (kiểu bảng màu đa giai đoạn).
  */
-function hasIntegerBetween(a, aInc, b, bInc) {
-  const start = aInc ? Math.floor(a) + 1 : Math.ceil(a);
-  const end = bInc ? Math.ceil(b) - 1 : Math.floor(b);
-  return start <= end ? start : null;
-}
-
-/**
- * Find if/else-if chains comparing the same numeric subject and report gaps/overlaps
- * between explicit ranges (QA 7c).
- */
-export function findStageChainProblems(code) {
+function findStageProblems(js) {
   const problems = [];
-  const masked = maskNonCode(code);
-  const ifRe = /(^|[^\p{L}\p{N}_$.])if\s*\(/gu;
-  const consumed = new Set();
-  let m;
-  while ((m = ifRe.exec(masked)) !== null) {
-    const ifIdx = m.index + m[1].length;
-    if (consumed.has(ifIdx)) continue;
-    if (/else\s*$/.test(masked.slice(Math.max(0, ifIdx - 10), ifIdx))) continue;
-    const chain = [];
-    let cursor = ifIdx;
-    let hasElse = false;
-    for (let guard = 0; guard < 50; guard++) {
-      const open = masked.indexOf('(', cursor);
-      const close = findMatching(code, open);
-      if (close === -1) break;
-      const cond = code.slice(open + 1, close);
-      chain.push(cond);
-      consumed.add(cursor);
-      const afterCond = masked.slice(close + 1);
-      const bo = afterCond.match(/^\s*\{/);
-      if (!bo) break;
-      const braceIdx = close + 1 + bo[0].length - 1;
-      const braceClose = findMatching(code, braceIdx);
-      if (braceClose === -1) break;
-      const tail = masked.slice(braceClose + 1);
-      const elseIf = tail.match(/^\s*else\s+if\s*\(/);
-      if (elseIf) {
-        cursor = braceClose + 1 + elseIf[0].indexOf('if');
-        continue;
-      }
-      if (/^\s*else\b/.test(tail)) hasElse = true;
-      break;
-    }
-    if (chain.length < 2) continue;
-    const intervals = chain.map(condToInterval);
-    if (intervals.some((iv) => !iv)) continue;
-    const subj = intervals[0].subj;
-    if (intervals.some((iv) => iv.subj !== subj)) continue;
-    if (intervals.every((iv) => iv.lo === iv.hi)) continue; // equality switch-like chain
-    const explicitRanges = intervals.filter((iv) => iv.lo !== -Infinity && iv.hi !== Infinity).length;
-    if (explicitRanges === 0) continue; // pure "x < a / x < b" ladders cannot gap
+  const push = (node, sub, severity, message, suggestion) => problems.push({ rule: '7c', sub, severity, message, suggestion, node });
+  const chained = new Set();
 
-    const sorted = [...intervals].sort((a, b) => a.lo - b.lo || (b.loInc ? 1 : 0) - (a.loInc ? 1 : 0));
-    const subjShort = subj.length > 60 ? `${subj.slice(0, 57)}…` : subj;
-    for (let i = 1; i < sorted.length; i++) {
-      const prev = sorted[i - 1];
-      const cur = sorted[i];
-      if (cur.lo > prev.hi || (cur.lo === prev.hi && !cur.loInc && !prev.hiInc)) {
-        const gapInt = hasIntegerBetween(prev.hi, prev.hiInc, cur.lo, cur.loInc);
-        if (gapInt !== null) {
-          problems.push({
-            rule: '7c',
-            severity: hasElse ? 'MINOR' : 'MAJOR',
-            line: lineOf(code, ifIdx),
-            message: `Bộ điều khiển giai đoạn theo "${subjShort}" có khoảng hở giữa ${fmtInterval(prev)} và ${fmtInterval(cur)} (ví dụ giá trị ${gapInt} không rơi vào nhánh nào${hasElse ? ', sẽ rơi xuống nhánh else' : ''}).`,
-            suggestion: `Nối liền biên: nhánh sau nên bắt đầu bằng "${prev.hiInc ? '>' : '>='} ${prev.hi}".`,
-          });
-        }
-      } else if (cur.lo < prev.hi || (cur.lo === prev.hi && cur.loInc && prev.hiInc)) {
-        problems.push({
-          rule: '7c',
-          severity: 'MINOR',
-          line: lineOf(code, ifIdx),
-          message: `Bộ điều khiển giai đoạn theo "${subjShort}" có khoảng chồng lấn giữa ${fmtInterval(prev)} và ${fmtInterval(cur)} — với else-if, nhánh sau sẽ không bao giờ nhận các giá trị bị trùng.`,
-          suggestion: 'Chỉnh biên để các khoảng nối tiếp nhau không trùng (ví dụ "< 30" rồi ">= 30").',
-        });
+  for (const n of js.nodes) {
+    if (n.type !== 'IfStatement' || chained.has(n)) continue;
+    const chain = [];
+    let cur = n;
+    while (cur?.type === 'IfStatement') {
+      chained.add(cur);
+      chain.push(cur);
+      cur = cur.alternate;
+    }
+    const hasElse = Boolean(cur);
+    const ivs = chain.map((c) => condToInterval(js, c.test));
+
+    // điều kiện tự mâu thuẫn: x < 10 && x > 20
+    ivs.forEach((iv, i) => {
+      if (iv && isEmptyInterval(iv)) push(chain[i].test, 'never', 'MAJOR', `Điều kiện "${js.text(chain[i].test, 70)}" không bao giờ đúng — hai mốc loại trừ nhau.`, 'Kiểm tra lại dấu so sánh và mốc số (thường là đảo ngược < và >).');
+    });
+    if (chain.length < 2) continue;
+
+    // nhánh else-if trùng điều kiện
+    const seenCond = new Map();
+    for (const c of chain) {
+      const src = js.code.slice(c.test.start, c.test.end).replace(/\s+/g, '');
+      if (seenCond.has(src)) push(c.test, 'dead', 'MAJOR', `Nhánh else-if lặp lại điều kiện "${js.text(c.test, 70)}" — nhánh sau không bao giờ chạy.`, 'Sửa điều kiện của nhánh sau, hoặc gộp hai nhánh.');
+      seenCond.set(src, c);
+    }
+
+    if (ivs.some((iv) => !iv || isEmptyInterval(iv))) continue;
+    if (ivs.some((iv) => iv.key !== ivs[0].key)) continue;
+    const label = ivs[0].label;
+    let dead = false;
+    for (let i = 1; i < ivs.length; i++) {
+      if (coveredBy(ivs[i], ivs.slice(0, i))) {
+        dead = true;
+        push(chain[i].test, 'dead', 'MAJOR', `Giai đoạn "${label} ${fmtInterval(ivs[i])}" không bao giờ tới lượt — các nhánh phía trên (${ivs.slice(0, i).map(fmtInterval).join(', ')}) đã bắt hết giá trị này.`, 'Đảo thứ tự: với "≥" xét mốc cao trước, với "<" xét mốc thấp trước; hoặc ghi rõ cả hai đầu khoảng.');
       }
     }
+    if (dead || ivs.every((iv) => iv.lo === iv.hi)) continue;
+    checkCoverage(ivs, label, chain[0], hasElse, true, push);
+  }
+
+  // các khối if liền kề cùng cấp: <% if (gw<250) {%>…<%}%> <% if (gw>=250 && gw<500) {%>…
+  for (const block of js.nodes) {
+    const body = block.type === 'Program' || block.type === 'BlockStatement' ? block.body : null;
+    if (!body) continue;
+    let group = [];
+    const flush = () => {
+      if (group.length >= 2) {
+        const ivs = group.map((g) => g.iv);
+        const sorted = [...ivs].sort((a, b) => intLo(a) - intLo(b));
+        const overlapsBig = sorted.some((iv, i) => i > 0 && intHi(sorted[i - 1]) > intLo(iv)); // tích lũy có chủ đích: ≥100, ≥200…
+        if (!overlapsBig && !ivs.every((iv) => iv.lo === iv.hi)) checkCoverage(ivs, ivs[0].label, group[0].node, false, false, push);
+      }
+      group = [];
+    };
+    for (const st of body) {
+      if (st.type === 'EmptyStatement') continue;
+      if (st.type === 'IfStatement' && !st.alternate) {
+        const iv = condToInterval(js, st.test);
+        if (iv && !isEmptyInterval(iv)) {
+          if (group.length && group[0].iv.key !== iv.key) flush();
+          group.push({ iv, node: st });
+          continue;
+        }
+      }
+      flush();
+    }
+    flush();
   }
   return problems;
+}
+
+function checkCoverage(ivs, label, node, hasElse, isChain, push) {
+  // chuỗi "x < a / else if x < b" tự nối nhau, không thể hở
+  if (isChain && !ivs.some((iv) => iv.lo !== -Infinity && iv.hi !== Infinity)) {
+    const los = ivs.filter((iv) => iv.lo !== -Infinity).length;
+    if (los === 0 || los === ivs.length) return;
+  }
+  const sorted = [...ivs].sort((a, b) => intLo(a) - intLo(b) || intHi(a) - intHi(b));
+  for (let i = 1; i < sorted.length; i++) {
+    const prev = sorted[i - 1];
+    const cur = sorted[i];
+    const end = intHi(prev);
+    const start = intLo(cur);
+    if (start > end + 1) {
+      if (hasElse) continue; // giá trị hở rơi vào else — hợp lệ
+      const ex = end + 1;
+      push(node, 'gap', 'MAJOR', `Mốc giai đoạn theo "${label}" bị hở giữa "${fmtInterval(prev)}" và "${fmtInterval(cur)}": khi giá trị là ${ex}${start - 1 > ex ? `–${start - 1}` : ''} thì không giai đoạn nào được chọn.`, `Nối liền biên: giai đoạn sau nên bắt đầu bằng "${prev.hiInc ? '>' : '>='} ${prev.hi}".`);
+    } else if (start <= end && !(isChain && (cur.lo === -Infinity || prev.hi === Infinity))) {
+      push(node, 'overlap', 'MINOR', `Mốc giai đoạn theo "${label}" bị chồng giữa "${fmtInterval(prev)}" và "${fmtInterval(cur)}" (giá trị ${start}${end > start && end !== Infinity ? `–${end}` : ''}) — ${isChain ? 'nhánh đứng sau không nhận được giá trị này' : 'cả hai giai đoạn cùng được in ra'}.`, 'Chỉnh biên để các khoảng nối tiếp nhau (ví dụ "< 30" rồi ">= 30").');
+    }
+  }
 }
