@@ -1,6 +1,5 @@
 /**
  * SillyTavern Display & Prompt Pipeline Preview Engine
- * - Auto-discovers in-game MVU-Zod Status HUD / StarterUI regex widgets
  * - Dual-plane Regex execution (markdownOnly vs promptOnly) + ReDoS timing
  * - Fenced ```html extraction -> Interactive Iframe with full TavernHelper/MVU/ST Mock Bridge
  * - DOMPurify raw <script> warning
@@ -30,49 +29,21 @@ const VAN_SAC_COLORS = {
 };
 
 /**
- * Discover all UI / HUD widgets defined inside Card regex_scripts (markdownOnly with ```html / <!doctype)
- * and synthesize a matching sample trigger string so users can preview in-game MVU-Zod HUDs directly!
+ * Thay thế đúng cách của SillyTavern: chỉ {{match}}, $0–$n và $<tên> có nghĩa. Các dấu $ khác trong
+ * code giao diện ($$, $&, $') giữ nguyên — String.replace với chuỗi thường sẽ làm hỏng chúng.
  */
-export function discoverUiRegexWidgets(regexScripts = []) {
-  const widgets = [];
-
-  for (let idx = 0; idx < regexScripts.length; idx++) {
-    const rx = regexScripts[idx];
-    if (!rx || rx.disabled) continue;
-    const rep = String(rx.replaceString || '');
-    const isHtmlWidget = /```html|<!doctype\s+html|<html[\s>]/i.test(rep);
-    if (!isHtmlWidget) continue;
-
-    const findStr = String(rx.findRegex || '');
-    let sampleTrigger = '';
-
-    // Try extracting XML-like tag pair from findRegex: /<TagName>[\s\S]*?<\/TagName>/
-    const tagMatch = findStr.match(/<([A-Za-z0-9_:-]+)(?:[^>]*)>[\s\S]*?<\\?\/\1>/);
-    if (tagMatch) {
-      const tag = tagMatch[1];
-      sampleTrigger = `<${tag}>\n</${tag}>`;
-    } else {
-      // Try single tag /<TagName\s*\/?>/
-      const singleTag = findStr.match(/<([A-Za-z0-9_:-]+)[^>]*>/);
-      if (singleTag) {
-        sampleTrigger = `<${singleTag[1]}></${singleTag[1]}>`;
-      } else {
-        // Fallback: use direct HTML extracted from replaceString if regex uses anchors or special tokens
-        sampleTrigger = '__DIRECT_REGEX_HTML__';
-      }
-    }
-
-    widgets.push({
-      key: `hud_${idx}`,
-      index: idx,
-      id: rx.id || `rx_${idx}`,
-      name: rx.scriptName || `UI Widget #${idx + 1}`,
-      sampleTrigger,
-      replaceString: rep,
+export function replaceLikeST(text, re, script) {
+  const template = String(script.replaceString ?? '').replace(/\{\{match\}\}/gi, '$0');
+  const trims = (script.trimStrings || []).filter(Boolean);
+  return text.replace(re, (...args) => {
+    const last = args[args.length - 1];
+    const groups = last && typeof last === 'object' ? last : null;
+    return template.replace(/\$(\d+)|\$<([^>]+)>/g, (_m, num, name) => {
+      const hit = num !== undefined ? args[Number(num)] : groups?.[name];
+      if (typeof hit !== 'string' || !hit) return '';
+      return trims.reduce((s, t) => s.replaceAll(t, ''), hit);
     });
-  }
-
-  return widgets;
+  });
 }
 
 /**
@@ -113,8 +84,7 @@ export function runRegexPipeline(rawText, regexScripts = [], options = {}) {
     try {
       const re = parseSTRegex(findStr);
       const before = text;
-      const replacement = String(script.replaceString ?? '').replace(/\{\{match\}\}/g, '$&');
-      text = text.replace(re, replacement);
+      text = replaceLikeST(text, re, script);
       const elapsed = Math.round((performance.now() - t0) * 100) / 100;
 
       const changed = before !== text;
@@ -146,12 +116,13 @@ export function runRegexPipeline(rawText, regexScripts = [], options = {}) {
 }
 
 /**
- * Split transformed display text into prose segments and fenced ```html blocks
+ * Split transformed display text into prose segments and fenced html blocks
  */
 export function extractRenderBlocks(transformedText) {
   const blocks = [];
   const rawScriptWarnings = [];
-  const fenceRe = /```html\s*\n([\s\S]*?)```/gi;
+  // Tavern Helper dựng cả khối ``` không ghi "html", miễn nội dung là một trang HTML
+  const fenceRe = /```(?:html\s*\n([\s\S]*?)|[ \t]*\w*[ \t]*\n((?:(?!```)[\s\S])*?<(?:!doctype|html|head|body)[\s>](?:(?!```)[\s\S])*?))```/gi;
   let lastIndex = 0;
   let m;
 
@@ -163,7 +134,7 @@ export function extractRenderBlocks(transformedText) {
       }
       blocks.push({ type: 'prose', content: prose });
     }
-    blocks.push({ type: 'html_iframe', content: m[1] });
+    blocks.push({ type: 'html_iframe', content: m[1] ?? m[2] });
     lastIndex = fenceRe.lastIndex;
   }
 

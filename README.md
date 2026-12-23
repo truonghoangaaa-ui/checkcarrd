@@ -16,7 +16,7 @@ App tự lưu tạm card đang sửa trong trình duyệt (IndexedDB). Lỡ đó
 | --- | --- |
 | Tổng quan | Kết luận, việc nên làm trước, kiến trúc card |
 | Kiểm tra lỗi | Lọc theo mức độ, xếp theo mức độ / hạng mục / vị trí, tìm kiếm, sửa một chạm, bỏ qua lỗi, xuất báo cáo |
-| Xem thử | Xem card như trong SillyTavern, chạy regex, HTML và script thật; bấm nút trong giao diện thì biến nhảy theo |
+| Xem thử | Mở từng màn hình của card như trong SillyTavern (mở đầu, chiến đấu, khối giao diện, thanh trạng thái, nút script), thử hết một lượt, gửi tin cho AI giả |
 | Worldbook | Đọc, sửa, lọc mục (có lỗi, đang bật, luôn gửi, có EJS…); lỗi của mục hiện ngay trên ô sửa |
 | Biến | Xem `[initvar]`, thử lệnh `<UpdateVariable>` (5 phép JSON Patch), đối chiếu tên biến, chạy thử EJS và từ khóa |
 | Card, regex, script | Sửa mọi phần nội dung card, lời mở đầu, regex, script Tavern Helper (code, nút, cấu hình `data`) |
@@ -63,15 +63,35 @@ Card dùng **Tavern Helper (JS-Slash-Runner)** được kiểm như khi chạy t
 - Preview UI cũng nạp sẵn thư viện TH và stub đủ hàm TH nên giao diện dùng `$`, `_`, `z`, `Vue` hiển thị được.
 - `[initvar]` giờ đọc bằng thư viện **yaml 2** (cùng thư viện MVU dùng) nên hiểu flow mapping `{ a: 1 }`, `[a, b]`, anchor…; vẫn cảnh báo YAML Colon Trap, Tab, trùng khóa.
 
-### Chạy script khi xem thử (trang Xem thử)
+## Thử mọi màn hình (trang Xem thử)
 
-Card có script TH đang bật thì trang Xem thử mặc định dựng một **trang SillyTavern giả** (bật/tắt bằng ô **Chạy script**) để thấy đúng thứ người chơi thấy, kể cả bảng mở đầu do script dựng:
+App tự tìm các màn hình của card và liệt kê ở tab **Màn hình**:
+
+| Nhóm | Lấy từ đâu |
+| --- | --- |
+| Lời mở đầu | `first_mes` và từng `alternate_greetings`, mỗi lời dùng biến riêng của nó |
+| Chiến đấu | Regex hoặc khối chiến đấu trong tin nhắn, và biến kiểu "đang giao chiến" trong Schema |
+| Chính văn, khối giao diện | Mỗi regex vẽ giao diện và mỗi khối (`<tag>`, `【tag】`) mà script của card xử lý |
+| Thanh trạng thái, nút script | Chỗ trống của MVU và các nút đang hiện của script |
+| Regex đang tắt | Bật tạm để xem, không đổi card |
+
+- **Mẫu tin nhắn** lấy từ ví dụ trong Worldbook, nhiều ví dụ thì chuyển qua lại được. Không có ví dụ thì app tự sinh một chuỗi khớp regex. Bấm **Sửa nội dung** để dán câu trả lời thật của AI.
+- **Màn chiến đấu theo biến**: app bật cờ chiến đấu, điền đối thủ mẫu theo Schema rồi bấm hộ nút mở bảng chiến đấu. Sang màn khác thì biến trở về như cũ.
+- **Thử hết màn hình** mở lần lượt từng màn và ghi kết quả: *Ổn*, *Có lỗi script*, *Cần mạng*, *Trống*, *Lỗi*. Lỗi lặp lại ở gần như mọi màn được gom lên đầu danh sách.
+- **Gửi tin**: gõ vào ô chat (hoặc để giao diện gọi `/send`, `/trigger`) thì AI giả trả lời bằng mẫu đã chọn, hoặc hỏi bạn từng lần. Script gọi `generate()` cũng vậy. Lệnh `<UpdateVariable>` trong câu trả lời được áp dụng vào biến, đủ sự kiện MVU.
+- App báo thêm hai lỗi chỉ thấy khi chạy thật: nút bấm không có code nào nhận, và CSS bị script khác gỡ mất.
+
+"Ổn" nghĩa là màn đó vẽ ra được và không báo lỗi, chưa chắc đã đẹp hay đúng ý, nên vẫn cần nhìn qua. Màn tải giao diện từ mạng cần có mạng mới xem được.
+
+### Trang SillyTavern giả
+
+Ô **Chạy như SillyTavern** (mặc định bật) dựng một trang SillyTavern giả để thấy đúng thứ người chơi thấy, kể cả bảng mở đầu do script dựng. Tắt đi thì chỉ chạy regex và HTML:
 
 - Tin nhắn hiển thị theo đúng chuỗi của ST: macro → regex hiển thị → bọc `<q>` → **showdown** (tuỳ chọn như ST) → **DOMPurify** (tiền tố `custom-` cho class, CSS gắn `.mes_text`). DOM giống ST: `#chat .mes[mesid] .mes_text`, mũi tên swipe (`first_mes` + `alternate_greetings`), nút script ở thanh dưới.
 - **Mỗi script chạy trong iframe riêng** như TH, `window.parent` là trang ST giả, `$` là jQuery của trang, nên script gắn sự kiện / chèn hộp thoại Vue vào `#chat` chạy như thật. Khối ````html``` trong tin nhắn cũng thành iframe có API TH dùng chung.
 - API đọc dữ liệu thật của card: `getTavernRegexes` (regex card theo kiểu TH), `isCharacterTavernRegexesEnabled`, `getWorldbook`/`getWorldbookNames`/`getCharWorldbookNames`/`getLorebookEntries`, `getCharacter`/`getCharData`; chat: `getChatMessages`, `setChatMessages` (đổi swipe…), `createChatMessages`, `deleteChatMessages`, `formatAsDisplayedMessage`; sự kiện `MESSAGE_SWIPED`, `CHARACTER_MESSAGE_RENDERED`…; có `localforage`, `crypto.subtle.digest`, `fetch('/api/…')` trả 404.
-- Biến hai chiều với bảng **Biến hiện tại**: script đổi biến → bảng bên phải nhảy theo; nút trong khối html đổi biến → script đọc thấy giá trị mới. Lỗi / cảnh báo / toast của script hiện trong **Nhật ký** kèm tên script.
-- Trang ST giả có origin riêng (URL `data:`), không đọc được dữ liệu của app. Vì thế code kiểm tra qua **`window.top`** (vd `window.top.SillyTavern`) sẽ thấy app chứ không thấy ST giả; script cần máy chủ ST (`/api/…`, tạo sinh AI) chỉ chạy tới đó.
+- Biến hai chiều với tab **Biến**: script đổi biến → bảng bên phải nhảy theo; nút trong khối html đổi biến → script đọc thấy giá trị mới. Lỗi / cảnh báo / toast của script hiện trong tab **Nhật ký** kèm tên script.
+- Trang ST giả có origin riêng (URL `data:`), không đọc được dữ liệu của app. Vì thế code kiểm tra qua **`window.top`** (vd `window.top.SillyTavern`) sẽ thấy app chứ không thấy ST giả; script cần máy chủ ST (`/api/…`) chỉ chạy tới đó.
 
 Danh mục API sinh từ mã nguồn extension: `npm run sync:th -- "<thư mục JS-Slash-Runner>"` → `public/js/th-api.js`. Gói thư viện: `npm run build:th` → `public/vendor/th-libs.js` và `public/vendor/yaml.js` (cần `npm install`).
 
