@@ -3,107 +3,170 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>ST Card Studio — SillyTavern Card, Worldbook & Variable Tester</title>
+  <title>Card Studio — kiểm tra và sửa card SillyTavern</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Be+Vietnam+Pro:ital,wght@0,400;0,500;0,600;0,700;1,400&family=JetBrains+Mono:wght@400;500;600&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet" />
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="i-home" viewBox="0 0 24 24"><path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V20h5v-6h4v6h5V9.5"/></symbol>
+    <symbol id="i-check-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 4.6-3.3 8-8 9-4.7-1-8-4.4-8-9V6z"/><path d="M8.8 12l2.3 2.3 4.2-4.5"/></symbol>
+    <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="2.8"/></symbol>
+    <symbol id="i-book" viewBox="0 0 24 24"><path d="M5 4.5h11a3 3 0 0 1 3 3V20H8a3 3 0 0 1-3-3z"/><path d="M5 17a3 3 0 0 1 3-3h11"/></symbol>
+    <symbol id="i-sliders" viewBox="0 0 24 24"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2"/><circle cx="9" cy="17" r="2"/></symbol>
+    <symbol id="i-card" viewBox="0 0 24 24"><rect x="4" y="3.5" width="16" height="17" rx="2.5"/><circle cx="12" cy="9.5" r="2.3"/><path d="M8 16.5c.6-2 2-3 4-3s3.400 1 4 3"/></symbol>
+    <symbol id="i-translate" viewBox="0 0 24 24"><path d="M3.500 6h9M8 4v2M10.500 6c-.8 3.500-3 6-6.500 7.500M6 9c1.200 2 3 3.500 5 4.300"/><path d="M12.500 20l4-10 4 10M14 16.700h5"/></symbol>
+    <symbol id="i-tune" viewBox="0 0 24 24"><path d="M6 4v6M6 14v6M12 4v2M12 10v10M18 4v9M18 17v3"/><path d="M4 12h4M10 8h4M16 15h4"/></symbol>
+    <symbol id="i-open" viewBox="0 0 24 24"><path d="M3.500 18.500v-12a1.500 1.500 0 0 1 1.500-1.500h4l2 2.500h7a1.500 1.500 0 0 1 1.500 1.500v1.500"/><path d="M3.500 18.500 6 11h15.500L19 18.500z"/></symbol>
+    <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 4v11M7.500 11 12 15.500 16.500 11M4.500 19.500h15"/></symbol>
+    <symbol id="i-theme" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><path d="M12 3.500v17a8.500 8.500 0 0 0 0-17z" fill="currentColor"/></symbol>
+    <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></symbol>
+    <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M9 5.500 15.500 12 9 18.500"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.500 6.500a4.500 4.500 0 0 1 5.800-1.300L17.500 8l.5 2 2 .5 2.200-2.200a4.500 4.500 0 0 1-6.200 5.200L8.500 21 4 16.500l7.500-7.500a4.500 4.500 0 0 1 3-2.500z" transform="translate(-1 0)"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M19.500 11.500A7.500 7.500 0 1 0 17.500 17"/><path d="M20 5v6.500h-6.500"/></symbol>
+    <symbol id="i-undo" viewBox="0 0 24 24"><path d="M8.500 5 4 9.500 8.500 14"/><path d="M4 9.500h10a5.500 5.500 0 0 1 0 11H9"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="5.500" cy="12" r="1.200"/><circle cx="12" cy="12" r="1.200"/><circle cx="18.500" cy="12" r="1.200"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8.500" y="8.500" width="11" height="11" rx="2"/><path d="M15.500 5.500v-1h-11v11h1"/></symbol>
+    <symbol id="i-trash" viewBox="0 0 24 24"><path d="M4.500 7h15M9.500 7V4.500h5V7M6.500 7l1 13h9l1-13M10.500 11v5M13.500 11v5"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.500l4.500 4.500L19 7.500"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M12 4 2.800 19.500h18.400z"/><path d="M12 10v4.500M12 17v.2"/></symbol>
+    <symbol id="i-play" viewBox="0 0 24 24"><path d="M7.500 5v14l11-7z"/></symbol>
+    <symbol id="i-desktop" viewBox="0 0 24 24"><rect x="3" y="4.500" width="18" height="12" rx="1.500"/><path d="M9 20h6M12 16.500V20"/></symbol>
+    <symbol id="i-tablet" viewBox="0 0 24 24"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M11 18h2"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M11 18h2"/></symbol>
+    <symbol id="i-edit" viewBox="0 0 24 24"><path d="M4.500 19.500l1-4.200L16.300 4.500l3.200 3.200L8.700 18.500z"/><path d="M14 6.800l3.200 3.200"/></symbol>
+    <symbol id="i-gear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 3.500v3M12 17.500v3M3.500 12h3M17.500 12h3M6 6l2.100 2.100M15.900 15.900 18 18M18 6l-2.100 2.100M8.100 15.900 6 18"/></symbol>
+    <symbol id="i-list" viewBox="0 0 24 24"><path d="M8 6.500h12M8 12h12M8 17.500h12M4 6.500h.2M4 12h.2M4 17.500h.2"/></symbol>
+    <symbol id="i-hide" viewBox="0 0 24 24"><path d="M4 4l16 16M9.500 6a9.600 9.600 0 0 1 2.500-.4c6 0 9.500 6.400 9.500 6.400a17 17 0 0 1-3 3.700M6.300 7.800A16.500 16.500 0 0 0 2.500 12s3.500 6.500 9.500 6.500a9 9 0 0 0 4-.9"/></symbol>
+    <symbol id="i-paste" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="16" rx="2"/><path d="M9 5V3.500h6V5M9 11h6M9 15h4"/></symbol>
+  </svg>
+
   <div id="app" class="app-shell">
-    <!-- Compact Single-Row Top Header -->
     <header class="topbar">
-      <div class="topbar-left">
-        <div class="brand">
-          <span class="brand-mark">ST</span>
-          <div class="brand-text">
-            <div class="brand-title">ST Card Studio</div>
-            <div class="brand-sub" id="card-badge">Chưa nạp thẻ</div>
-          </div>
-        </div>
+      <div class="brand">
+        <span class="brand-mark">ST</span>
+        <span class="brand-title">Card Studio</span>
       </div>
-
-      <nav class="nav-tabs" role="tablist">
-        <button class="nav-tab active" data-tab="preview" role="tab">
-          👁 Preview UI
-        </button>
-        <button class="nav-tab" data-tab="worldbook" role="tab">
-          📚 Entry <span class="pill" id="count-entries">0</span>
-        </button>
-        <button class="nav-tab nav-tab-highlight" data-tab="variables" role="tab">
-          ⚡ Test Biến <span class="pill pill-accent" id="count-vars">0</span>
-        </button>
-        <button class="nav-tab" data-tab="meta" role="tab">
-          🧩 Card · Regex
-        </button>
-        <button class="nav-tab" data-tab="qa" role="tab">
-          🛡 QA <span class="pill" id="count-qa">0</span>
-        </button>
-        <button class="nav-tab" data-tab="import" role="tab">
-          📥 Nhập · Dịch
-        </button>
-        <button class="nav-tab" data-tab="preset" role="tab">
-          🎛 Preset
-        </button>
-      </nav>
-
+      <button class="card-badge" id="card-badge" hidden title="Về trang Tổng quan"></button>
       <div class="topbar-actions">
-        <label class="btn btn-secondary btn-sm file-btn" title="Nhập .json, .png (ccv3/chara), .charx hoặc Worldbook">
-          📂 Nạp
-          <input type="file" id="file-input" accept=".json,.png,.charx" hidden />
+        <span class="save-state" id="save-state" hidden></span>
+        <label class="btn btn-secondary btn-sm file-btn" title="Mở card .json / .png / .charx, Worldbook hoặc preset">
+          <svg class="icon" aria-hidden="true"><use href="#i-open"/></svg><span class="btn-text">Mở card</span>
+          <input type="file" id="file-input" accept=".json,.png,.charx" />
         </label>
-        <button class="btn btn-accent btn-sm" id="btn-quick-test-vars" title="Chạy kiểm tra toàn bộ biến [initvar], Schema, EJS ngay">
-          ⚡ Test Biến
-        </button>
-        <div class="dropdown">
-          <button class="btn btn-secondary btn-sm" id="btn-export-menu">💾 Xuất ▾</button>
+        <div class="dropdown" id="export-menu-wrap">
+          <button class="btn btn-primary btn-sm" id="btn-export-menu" data-need-card aria-haspopup="true"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg><span class="btn-text">Xuất</span></button>
           <div class="dropdown-menu" id="export-dropdown">
-            <button id="btn-export-png">🖼 Xuất Card thành ảnh (.png)</button>
-            <button id="btn-export-card">Xuất Character Card (CCv3 .json)</button>
-            <button id="btn-export-wb">Xuất Worldbook độc lập (.json)</button>
-            <button id="btn-load-demo">Nạp lại Card Demo mẫu</button>
+            <button id="btn-export-card"><strong>Card .json</strong><span>Chuẩn CCv3, nhập thẳng vào SillyTavern (Ctrl+S)</span></button>
+            <button id="btn-export-png"><strong>Card dạng ảnh .png</strong><span>Dữ liệu nằm trong ảnh, tiện chia sẻ</span></button>
+            <button id="btn-export-wb"><strong>Chỉ Worldbook .json</strong><span>Tách riêng Worldbook khỏi card</span></button>
           </div>
         </div>
-        <button class="btn btn-icon btn-sm" id="btn-theme-toggle" title="Đổi giao diện Sáng / Tối">🌓</button>
+        <button class="btn btn-icon btn-sm btn-ghost" id="btn-theme-toggle" title="Đổi nền sáng / tối" aria-label="Đổi nền sáng / tối"><svg class="icon" aria-hidden="true"><use href="#i-theme"/></svg></button>
       </div>
     </header>
 
-    <!-- Dropzone overlay -->
     <div class="drop-overlay" id="drop-overlay">
       <div class="drop-card">
-        <div class="drop-icon">📥</div>
-        <h2>Thả file SillyTavern vào đây</h2>
-        <p>Hỗ trợ <code>.json</code> (CCv2/CCv3/Worldbook), ảnh <code>.png</code> (chunk ccv3/chara), và gói <code>.charx</code></p>
+        <svg class="icon icon-xl" aria-hidden="true"><use href="#i-open"/></svg>
+        <h2>Thả file vào đây</h2>
+        <p>Card <code>.json</code> <code>.png</code> <code>.charx</code>, Worldbook hoặc preset</p>
       </div>
     </div>
 
-    <!-- Main Workspace -->
+    <div class="app-body">
+      <nav class="side-nav" id="side-nav" aria-label="Điều hướng">
+        <div class="nav-group">
+          <button class="nav-tab nav-main" data-tab="overview" title="Tổng quan" data-need-card>
+            <svg class="icon" aria-hidden="true"><use href="#i-home"/></svg><span class="nav-label">Tổng quan</span>
+          </button>
+          <button class="nav-tab nav-main" data-tab="qa" title="Kiểm tra lỗi" data-need-card>
+            <svg class="icon" aria-hidden="true"><use href="#i-check-shield"/></svg><span class="nav-label">Kiểm tra lỗi</span><span class="nav-count" id="count-qa" hidden></span>
+          </button>
+          <button class="nav-tab nav-main" data-tab="preview" title="Xem thử" data-need-card>
+            <svg class="icon" aria-hidden="true"><use href="#i-eye"/></svg><span class="nav-label">Xem thử</span>
+          </button>
+          <button class="nav-tab nav-main" data-tab="worldbook" title="Worldbook" data-need-card>
+            <svg class="icon" aria-hidden="true"><use href="#i-book"/></svg><span class="nav-label">Worldbook</span><span class="nav-count" id="count-entries" hidden></span>
+          </button>
+          <button class="nav-tab" data-tab="variables" title="Biến" data-need-card>
+            <svg class="icon" aria-hidden="true"><use href="#i-sliders"/></svg><span class="nav-label">Biến</span>
+          </button>
+          <button class="nav-tab" data-tab="meta" title="Card, regex, script" data-need-card>
+            <svg class="icon" aria-hidden="true"><use href="#i-card"/></svg><span class="nav-label">Card, regex, script</span>
+          </button>
+        </div>
+        <div class="nav-group">
+          <div class="nav-group-title">Công cụ</div>
+          <button class="nav-tab" data-tab="import" title="Dịch, nhập truyện" data-need-card>
+            <svg class="icon" aria-hidden="true"><use href="#i-translate"/></svg><span class="nav-label">Dịch, nhập truyện</span>
+          </button>
+          <button class="nav-tab" data-tab="preset" title="Preset">
+            <svg class="icon" aria-hidden="true"><use href="#i-tune"/></svg><span class="nav-label">Preset</span>
+          </button>
+        </div>
+        <button class="nav-tab nav-more" id="nav-more" aria-expanded="false"><svg class="icon" aria-hidden="true"><use href="#i-more"/></svg><span class="nav-label">Thêm</span></button>
+      </nav>
+
     <main class="workspace">
+      <!-- Chưa mở card -->
+      <section class="tab-panel start-screen" id="tab-start">
+        <div class="start-inner">
+          <h1>Mở card để kiểm tra</h1>
+          <p class="start-lead">App đọc card, chỉ ra lỗi thật kèm đúng dòng và cách sửa, rồi cho bạn sửa và xuất lại ngay tại đây.</p>
+          <div id="start-resume"></div>
+          <label class="start-drop file-btn" for="start-file">
+            <svg class="icon icon-xl" aria-hidden="true"><use href="#i-open"/></svg>
+            <strong>Kéo thả file vào đây, hoặc bấm để chọn</strong>
+            <span>Card <code>.json</code>, <code>.png</code>, <code>.charx</code>, Worldbook hoặc preset</span>
+            <input type="file" id="start-file" accept=".json,.png,.charx" />
+          </label>
+          <div class="start-foot">
+            <span>File được xử lý ngay trong trình duyệt, không tải lên máy chủ.</span>
+            <button class="btn btn-sm btn-secondary" id="btn-load-demo">Dùng thử với card mẫu</button>
+          </div>
+        </div>
+      </section>
+
+      <!-- Tổng quan -->
+      <section class="tab-panel" id="tab-overview">
+        <div class="page" id="overview-body"></div>
+      </section>
+
+      <!-- Kiểm tra lỗi -->
+      <section class="tab-panel" id="tab-qa">
+        <div class="page" id="qa-body"></div>
+      </section>
+
       <!-- TAB 1: LIVE PREVIEW & INTERACTION -->
-      <section class="tab-panel active" id="tab-preview">
+      <section class="tab-panel" id="tab-preview">
         <div class="split-preview">
           <div class="preview-main">
             <div class="panel-toolbar">
               <div class="toolbar-group">
-                <label class="inline-label">Nguồn:</label>
+                <label class="inline-label" for="preview-source-select">Đang xem</label>
                 <select id="preview-source-select" class="select-sm"></select>
-                <button class="btn btn-xs btn-secondary" id="btn-edit-preview-source">✏️ Sửa nguồn</button>
+                <button class="btn btn-xs btn-secondary" id="btn-edit-preview-source"><svg class="icon" aria-hidden="true"><use href="#i-edit"/></svg>Sửa nội dung</button>
               </div>
               <div class="toolbar-group">
-                <label class="toggle-chip" title="Mô phỏng bộ lọc DOMPurify của SillyTavern">
+                <label class="toggle-chip" title="SillyTavern lọc bỏ HTML nguy hiểm bằng DOMPurify. Tắt để xem nội dung chưa lọc.">
                   <input type="checkbox" id="chk-dompurify" checked />
-                  <span>DOMPurify</span>
+                  <span>Lọc HTML như ST</span>
                 </label>
                 <label class="toggle-chip" id="th-preview-chip" title="Hiển thị như SillyTavern (regex → markdown → DOMPurify) và chạy mọi script Tavern Helper đang bật trên trang ST giả — dùng cho màn mở đầu / giao diện do script TH dựng">
                   <input type="checkbox" id="chk-th-preview" checked />
-                  <span>Chạy Tavern Helper</span>
+                  <span>Chạy script</span>
                 </label>
                 <div class="segmented" id="viewport-switcher">
-                  <button class="seg-btn active" data-vp="desktop">Desktop</button>
-                  <button class="seg-btn" data-vp="tablet">768px</button>
-                  <button class="seg-btn" data-vp="mobile">360px</button>
+                  <button class="seg-btn active" data-vp="desktop" title="Máy tính" aria-label="Máy tính"><svg class="icon" aria-hidden="true"><use href="#i-desktop"/></svg></button>
+                  <button class="seg-btn" data-vp="tablet" title="Máy tính bảng (768px)" aria-label="Máy tính bảng"><svg class="icon" aria-hidden="true"><use href="#i-tablet"/></svg></button>
+                  <button class="seg-btn" data-vp="mobile" title="Điện thoại (360px)" aria-label="Điện thoại"><svg class="icon" aria-hidden="true"><use href="#i-phone"/></svg></button>
                 </div>
-                <button class="btn btn-xs btn-secondary" id="btn-rerender-preview">↻</button>
+                <button class="btn btn-xs btn-secondary" id="btn-rerender-preview" title="Vẽ lại" aria-label="Vẽ lại"><svg class="icon" aria-hidden="true"><use href="#i-refresh"/></svg></button>
               </div>
             </div>
 
@@ -113,10 +176,10 @@
             <!-- Inline source editor (collapsible) -->
             <div class="collapsible-editor" id="preview-raw-drawer" hidden>
               <div class="drawer-head">
-                <span>Nội dung thô (sửa trực tiếp và xem thay đổi ngay)</span>
+                <span>Nội dung gốc</span>
                 <div class="toolbar-group">
-                  <button class="btn btn-xs btn-secondary" id="btn-insert-sample-msg">Chèn mẫu &lt;thought&gt; + Văn Sắc + Patch</button>
-                  <button class="btn btn-xs btn-primary" id="btn-apply-preview-raw">Áp dụng & Render</button>
+                  <button class="btn btn-xs btn-secondary" id="btn-insert-sample-msg">Dùng tin nhắn mẫu</button>
+                  <button class="btn btn-xs btn-primary" id="btn-apply-preview-raw">Áp dụng</button>
                 </div>
               </div>
               <textarea id="preview-raw-textarea" class="code-textarea" rows="8"></textarea>
@@ -144,33 +207,33 @@
           <aside class="preview-inspector">
             <div class="inspector-section">
               <div class="section-head">
-                <h3>Biến Sống</h3>
+                <h3>Biến hiện tại</h3>
                 <div class="toolbar-group">
                   <div class="segmented" id="live-vars-mode">
                     <button class="seg-btn active" data-mode="pretty">Bảng</button>
                     <button class="seg-btn" data-mode="json">JSON</button>
                   </div>
-                  <button class="btn btn-xs btn-secondary" id="btn-reset-live-vars" title="Reset về [initvar]">↺</button>
+                  <button class="btn btn-xs btn-secondary" id="btn-reset-live-vars" title="Đặt lại theo [initvar]" aria-label="Đặt lại theo [initvar]"><svg class="icon" aria-hidden="true"><use href="#i-undo"/></svg></button>
                 </div>
               </div>
-              <div class="hint-text">Bấm nút trong StarterUI/HUD bên trái — biến sẽ nhảy ngay tại đây.</div>
+              <div class="hint-text">Bấm thử nút trong giao diện, biến thay đổi sẽ hiện ở đây.</div>
               <div id="live-vars-pretty" class="var-cards-wrap"></div>
               <pre class="json-viewer" id="live-vars-preview" hidden>{}</pre>
             </div>
 
             <div class="inspector-section">
               <div class="section-head">
-                <h3>Nhật Ký Tương Tác</h3>
+                <h3>Nhật ký</h3>
                 <button class="btn btn-xs btn-ghost" id="btn-clear-bridge-log">Xóa</button>
               </div>
               <div class="bridge-log" id="bridge-log">
-                <div class="empty-muted">Chưa có tương tác từ giao diện...</div>
+                <div class="empty-muted">Chưa có gì.</div>
               </div>
             </div>
 
             <div class="inspector-section">
               <div class="section-head">
-                <h3>Regex Đã Chạy</h3>
+                <h3>Regex đã chạy</h3>
               </div>
               <div class="regex-trace" id="preview-regex-trace"></div>
             </div>
@@ -183,24 +246,25 @@
         <div class="wb-layout" id="wb-layout">
           <aside class="wb-sidebar" id="wb-sidebar">
             <div class="wb-search-box">
-              <input type="search" id="wb-search" placeholder="Tìm entry... (Ctrl+K)" />
-              <button class="btn btn-xs btn-primary" id="btn-new-entry" title="Thêm entry mới">+ Mới</button>
+              <input type="search" id="wb-search" placeholder="Tìm mục (Ctrl+K)" />
+              <button class="btn btn-xs btn-primary" id="btn-new-entry" title="Thêm mục mới"><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Thêm</button>
             </div>
             <div class="wb-filters" id="wb-filters">
               <button class="filter-chip active" data-filter="all">Tất cả</button>
-              <button class="filter-chip" data-filter="enabled">Bật</button>
-              <button class="filter-chip" data-filter="disabled">Tắt / getwi</button>
-              <button class="filter-chip" data-filter="constant">Constant</button>
-              <button class="filter-chip" data-filter="ejs">EJS</button>
-              <button class="filter-chip" data-filter="depth01">@D0-D1</button>
-              <button class="filter-chip" data-filter="initvar">[initvar]</button>
+              <button class="filter-chip" data-filter="issues">Có lỗi</button>
+              <button class="filter-chip" data-filter="enabled">Đang bật</button>
+              <button class="filter-chip" data-filter="disabled">Đang tắt</button>
+              <button class="filter-chip" data-filter="constant" title="Mục có nút xanh dương (constant) trong SillyTavern">Luôn gửi</button>
+              <button class="filter-chip" data-filter="ejs">Có EJS</button>
+              <button class="filter-chip" data-filter="depth01" title="Chèn ở độ sâu 0–1, sát tin nhắn mới nhất">Sát tin cuối</button>
+              <button class="filter-chip" data-filter="initvar">Biến khởi tạo</button>
             </div>
             <div class="wb-stats-bar" id="wb-stats-bar"></div>
             <div class="wb-list" id="wb-entry-list"></div>
           </aside>
 
           <div class="wb-editor-pane" id="wb-editor-pane">
-            <div class="empty-state">Chọn một Entry bên trái để đọc sạch hoặc chỉnh sửa.</div>
+            <div class="empty-state">Chọn một mục trong danh sách để xem và sửa.</div>
           </div>
         </div>
       </section>
@@ -211,10 +275,10 @@
           <div class="varlab-col">
             <div class="card-box">
               <div class="section-head">
-                <h3>1. Khởi Tạo <code>[initvar]</code> & Biến Hiện Hành</h3>
+                <h3>Biến hiện tại</h3>
                 <div class="toolbar-group">
-                  <button class="btn btn-xs btn-secondary" id="btn-reparse-initvar">↻ Nạp lại [initvar]</button>
-                  <button class="btn btn-xs btn-primary" id="btn-apply-manual-vars">Lưu biến</button>
+                  <button class="btn btn-xs btn-secondary" id="btn-reparse-initvar">Đặt lại theo [initvar]</button>
+                  <button class="btn btn-xs btn-primary" id="btn-apply-manual-vars">Dùng bộ biến này</button>
                 </div>
               </div>
               <div id="initvar-diagnostics" class="alert-stack"></div>
@@ -223,13 +287,13 @@
 
             <div class="card-box">
               <div class="section-head">
-                <h3>2. Giả Lập <code>&lt;UpdateVariable&gt;</code> (5 Phép JSON Patch)</h3>
+                <h3>Thử lệnh cập nhật của AI</h3>
                 <div class="toolbar-group">
-                  <button class="btn btn-xs btn-secondary" id="btn-fill-sample-patch">Mẫu 5 phép</button>
-                  <button class="btn btn-xs btn-accent" id="btn-run-patch">▶ Chạy Test Patch</button>
+                  <button class="btn btn-xs btn-secondary" id="btn-fill-sample-patch">Điền mẫu</button>
+                  <button class="btn btn-xs btn-accent" id="btn-run-patch"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>Chạy thử</button>
                 </div>
               </div>
-              <textarea id="patch-input" class="code-textarea" rows="9" spellcheck="false" placeholder="Dán <UpdateVariable><JSONPatch>[...]</JSONPatch></UpdateVariable> hoặc mảng JSON Patch vào đây..."></textarea>
+              <textarea id="patch-input" class="code-textarea" rows="9" spellcheck="false" placeholder="Dán khối <UpdateVariable>…</UpdateVariable> AI viết ra, hoặc riêng phần JSONPatch"></textarea>
               <div id="patch-result" class="result-box"></div>
             </div>
           </div>
@@ -237,15 +301,15 @@
           <div class="varlab-col">
             <div class="card-box">
               <div class="section-head">
-                <h3>3. Đối Chiếu 4 Chiều (<code>[initvar]</code> ↔ Schema ↔ Rules ↔ EJS)</h3>
-                <button class="btn btn-xs btn-accent" id="btn-run-full-var-test">⚡ Chạy Full Test Biến</button>
+                <h3>Đối chiếu tên biến</h3>
+                <button class="btn btn-xs btn-accent" id="btn-run-full-var-test"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>Kiểm tra tất cả</button>
               </div>
               <div id="recon-summary" class="kpi-row"></div>
               <div class="toolbar-group" style="margin-bottom:8px">
-                <input type="search" id="recon-search" placeholder="Lọc theo tên biến..." style="flex:1;min-width:140px" />
+                <input type="search" id="recon-search" placeholder="Tìm tên biến" style="flex:1;min-width:140px" />
                 <div class="segmented" id="recon-filter">
-                  <button class="seg-btn active" data-rf="issues">Chỉ Lỗi / Cảnh báo</button>
-                  <button class="seg-btn" data-rf="ejs">Có EJS</button>
+                  <button class="seg-btn active" data-rf="issues">Có vấn đề</button>
+                  <button class="seg-btn" data-rf="ejs">Dùng trong EJS</button>
                   <button class="seg-btn" data-rf="all">Tất cả</button>
                 </div>
               </div>
@@ -255,10 +319,10 @@
                     <tr>
                       <th>Biến</th>
                       <th>Giá trị</th>
-                      <th>Init</th>
-                      <th>Zod</th>
+                      <th title="Có trong [initvar]">[initvar]</th>
+                      <th title="Có trong Schema Zod">Schema</th>
                       <th>EJS</th>
-                      <th>Trạng thái</th>
+                      <th>Kết quả</th>
                     </tr>
                   </thead>
                   <tbody></tbody>
@@ -268,21 +332,21 @@
 
             <div class="card-box">
               <div class="section-head">
-                <h3>4. Chạy Thử Toàn Bộ EJS &amp; <code>await getwi()</code></h3>
-                <button class="btn btn-xs btn-primary" id="btn-run-all-ejs">▶ Chạy Test EJS</button>
+                <h3>Chạy thử EJS</h3>
+                <button class="btn btn-xs btn-primary" id="btn-run-all-ejs"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>Chạy thử</button>
               </div>
               <div id="ejs-batch-results" class="stack-list">
-                <div class="empty-muted">Bấm "Chạy Test EJS" để kiểm tra toàn bộ entry EJS với bộ biến hiện tại.</div>
+                <div class="empty-muted">Bấm "Chạy thử" để xem mỗi mục EJS in ra gì với bộ biến hiện tại.</div>
               </div>
             </div>
 
             <div class="card-box">
               <div class="section-head">
-                <h3>5. Giả Lập Kích Hoạt Từ Khóa Worldbook</h3>
-                <button class="btn btn-xs btn-secondary" id="btn-run-kw-sim">▶ Thử khớp từ khóa</button>
+                <h3>Thử từ khóa Worldbook</h3>
+                <button class="btn btn-xs btn-secondary" id="btn-run-kw-sim"><svg class="icon" aria-hidden="true"><use href="#i-play"/></svg>Thử</button>
               </div>
               <div class="kw-sim-bar">
-                <input type="text" id="kw-sim-input" value="Tôi tiến vào Thương Cảng Ánh Trăng gặp thuyền trưởng Cassian của Hải Đội Đen." placeholder="Nhập câu chat mẫu để kiểm tra entry nào được kích hoạt..." />
+                <input type="text" id="kw-sim-input" placeholder="Nhập một câu chat để xem mục nào được kích hoạt" />
               </div>
               <div id="kw-sim-results" class="stack-list"></div>
             </div>
@@ -293,30 +357,14 @@
       <!-- TAB 4: CARD META, REGEX DUAL-PLANE & TAVERNHELPER SCRIPTS -->
       <section class="tab-panel" id="tab-meta">
         <div class="meta-tabs">
-          <button class="subtab active" data-subtab="meta-card">Thông Tin Card</button>
-          <button class="subtab" data-subtab="meta-regex">Regex Hai Mặt Phẳng <span class="pill" id="count-regex">0</span></button>
-          <button class="subtab" data-subtab="meta-scripts">TavernHelper Scripts <span class="pill" id="count-scripts">0</span></button>
+          <button class="subtab active" data-subtab="meta-card">Nội dung card</button>
+          <button class="subtab" data-subtab="meta-regex">Regex <span class="pill" id="count-regex">0</span></button>
+          <button class="subtab" data-subtab="meta-scripts">Script Tavern Helper <span class="pill" id="count-scripts">0</span></button>
         </div>
 
         <div class="subpanel active" id="sub-meta-card"></div>
         <div class="subpanel" id="sub-meta-regex"></div>
         <div class="subpanel" id="sub-meta-scripts"></div>
-      </section>
-
-      <!-- TAB 5: QA 0..7 DASHBOARD -->
-      <section class="tab-panel" id="tab-qa">
-        <div class="qa-container">
-          <div class="qa-header-bar">
-            <div>
-              <h2>Kiểm Toán Kỹ Thuật Tự Động (QA 0–7 theo card/QA.md)</h2>
-              <p class="hint-text">Cắt xén, sót CJK, đối chiếu Schema Zod ↔ [mvu_update] ↔ [initvar] ↔ EJS, enum, <code>getvar</code>/<code>getwi</code> (tra comment phân biệt hoa-thường), cú pháp EJS &amp; decorator, script TavernHelper, logic giai đoạn &amp; Regex.</p>
-            </div>
-            <button class="btn btn-accent" id="btn-rerun-qa">🛡 Quét Lại QA</button>
-          </div>
-          <div id="qa-summary" class="kpi-row"></div>
-          <div id="qa-toolbar" class="qa-toolbar"></div>
-          <div id="qa-issue-list" class="stack-list"></div>
-        </div>
       </section>
 
       <!-- TAB: Nhập truyện & Dịch card -->
@@ -325,8 +373,8 @@
           <div class="card-box">
             <div class="section-head">
               <div>
-                <h3>🈯 Dịch card sang tiếng Việt (từ điển)</h3>
-                <p class="hint-text">Chuyển Hán → Việt kiểu QuickTranslate: <strong>Names</strong> → <strong>VietPhrase</strong> → <strong>Phiên âm</strong> (ghép cụm dài nhất). Giữ nguyên code EJS <code>&lt;% %&gt;</code>, macro <code>{{ }}</code>, thẻ HTML, khối <code>```html/js/json</code>, entry <code>[initvar]</code>, script, tên biến/enum và comment entry (getwi tra theo comment). Từ khóa được <em>thêm</em> bản dịch, không xóa gốc.</p>
+                <h3>Dịch card sang tiếng Việt bằng từ điển</h3>
+                <p class="hint-text">Dịch chữ Hán theo thứ tự <strong>Names</strong> → <strong>VietPhrase</strong> → <strong>Phiên âm</strong>. Code, macro, HTML, tên biến và tên mục được giữ nguyên để card không hỏng; từ khóa được thêm bản dịch, không xóa bản gốc.</p>
               </div>
             </div>
             <div class="dict-row">
@@ -337,14 +385,14 @@
                   <option value="names">Names (tên riêng — ưu tiên cao nhất)</option>
                   <option value="phienam">Phiên âm Hán-Việt (từng chữ)</option>
                 </select>
-                <label class="btn btn-xs btn-secondary file-btn">📂 Nạp từ điển .txt<input type="file" id="dict-file" accept=".txt" multiple hidden /></label>
+                <label class="btn btn-xs btn-secondary file-btn"><svg class="icon" aria-hidden="true"><use href="#i-open"/></svg>Nạp từ điển .txt<input type="file" id="dict-file" accept=".txt" multiple /></label>
               </div>
             </div>
             <div class="toolbar-group" style="margin-top:12px; flex-wrap:wrap">
-              <button class="btn btn-accent" id="btn-translate-quick" title="Dịch mọi mục an toàn (mặc định) trong 1 lần — có thể hoàn tác">⚡ Dịch card 1 nút</button>
-              <button class="btn btn-secondary" id="btn-translate-plan">🔎 Quét &amp; xem trước</button>
-              <label class="check-inline"><input type="checkbox" id="tr-include-comments" /> Cho phép dịch comment entry (rủi ro getwi)</label>
-              <button class="btn btn-secondary" id="btn-translate-undo" disabled>↩ Hoàn tác lần dịch</button>
+              <button class="btn btn-accent" id="btn-translate-quick" title="Dịch mọi mục an toàn (mặc định) trong 1 lần — có thể hoàn tác">Dịch ngay</button>
+              <button class="btn btn-secondary" id="btn-translate-plan">Xem trước rồi chọn</button>
+              <label class="check-inline"><input type="checkbox" id="tr-include-comments" /> Dịch cả tên mục (dễ làm hỏng lời gọi getwi)</label>
+              <button class="btn btn-secondary" id="btn-translate-undo" disabled><svg class="icon" aria-hidden="true"><use href="#i-undo"/></svg>Hoàn tác</button>
             </div>
             <div id="translate-summary" style="margin-top:12px"></div>
             <div id="translate-list" class="stack-list"></div>
@@ -353,29 +401,29 @@
           <div class="card-box" style="margin-top:18px">
             <div class="section-head">
               <div>
-                <h3>📖 Nhập nội dung truyện vào card</h3>
-                <p class="hint-text">Dùng script lấy text chương trên trang đọc truyện như bình thường (text được chép vào clipboard), rồi bấm <strong>Dán từ clipboard</strong> — hoặc mở file <code>.txt</code>. App tự tách chương (<code>第N章</code>, <code>Chương N</code>, <code>Chapter N</code>…) và tạo entry Worldbook (mặc định <em>tắt</em> để làm tư liệu cho <code>getwi</code>, không bơm cả truyện vào prompt).</p>
+                <h3>Nhập truyện vào Worldbook</h3>
+                <p class="hint-text">Dán nội dung hoặc mở file <code>.txt</code>. App tự tách chương (<code>第N章</code>, <code>Chương N</code>, <code>Chapter N</code>) và tạo mỗi chương một mục. Mục được tạo ở trạng thái <strong>tắt</strong> để không đẩy cả truyện vào prompt.</p>
               </div>
             </div>
             <div class="toolbar-group" style="flex-wrap:wrap">
-              <button class="btn btn-secondary btn-sm" id="btn-story-paste">📋 Dán từ clipboard</button>
-              <label class="btn btn-secondary btn-sm file-btn">📂 Mở .txt<input type="file" id="story-file" accept=".txt,text/plain" multiple hidden /></label>
-              <button class="btn btn-secondary btn-sm" id="btn-story-clear">🧹 Xóa</button>
+              <button class="btn btn-secondary btn-sm" id="btn-story-paste"><svg class="icon" aria-hidden="true"><use href="#i-paste"/></svg>Dán</button>
+              <label class="btn btn-secondary btn-sm file-btn"><svg class="icon" aria-hidden="true"><use href="#i-open"/></svg>Mở .txt<input type="file" id="story-file" accept=".txt,text/plain" multiple /></label>
+              <button class="btn btn-secondary btn-sm" id="btn-story-clear"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>Xóa ô nhập</button>
             </div>
             <textarea id="story-input" class="code-textarea" rows="8" placeholder="Dán nội dung chương vào đây…" style="margin-top:10px; width:100%"></textarea>
             <div class="entry-form-grid" style="margin-top:10px">
               <div class="field-group"><label>Tên truyện (tùy chọn)</label><input type="text" id="story-title" placeholder="VD: Đấu Phá Thương Khung" /></div>
-              <div class="field-group"><label>Tiền tố comment</label><input type="text" id="story-prefix" value="[Nguyên tác]" /></div>
-              <div class="field-group"><label>Cách tạo entry</label>
-                <select id="story-mode"><option value="per_chapter">Mỗi chương 1 entry</option><option value="single">Gộp thành 1 entry</option></select>
+              <div class="field-group"><label>Tiền tố tên mục</label><input type="text" id="story-prefix" value="[Nguyên tác]" /></div>
+              <div class="field-group"><label>Cách tạo mục</label>
+                <select id="story-mode"><option value="per_chapter">Mỗi chương một mục</option><option value="single">Gộp thành một mục</option></select>
               </div>
               <div class="field-group"><label>Chia đoạn khi không có tiêu đề chương (ký tự)</label><input type="number" id="story-maxchars" value="6000" min="500" step="500" /></div>
             </div>
             <div class="toolbar-group" style="margin-top:10px; flex-wrap:wrap">
-              <label class="check-inline"><input type="checkbox" id="story-enabled" /> Bật entry (mặc định tắt)</label>
+              <label class="check-inline"><input type="checkbox" id="story-enabled" /> Bật mục ngay</label>
               <label class="check-inline"><input type="checkbox" id="story-translate" checked /> Chuyển Hán → Việt bằng từ điển khi nhập</label>
-              <button class="btn btn-secondary btn-sm" id="btn-story-split">✂️ Tách chương</button>
-              <button class="btn btn-accent btn-sm" id="btn-story-add" disabled>➕ Thêm vào Worldbook</button>
+              <button class="btn btn-secondary btn-sm" id="btn-story-split">Tách chương</button>
+              <button class="btn btn-accent btn-sm" id="btn-story-add" disabled><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Thêm vào Worldbook</button>
             </div>
             <div id="story-preview" class="stack-list" style="margin-top:12px"></div>
           </div>
@@ -387,12 +435,12 @@
           <div class="card-box">
             <div class="section-head">
               <div>
-                <h3>🎛 Kiểm tra &amp; so sánh Preset (Chat Completion)</h3>
-                <p class="hint-text">Nạp một hoặc nhiều file preset <code>.json</code> của SillyTavern. App kiểm tra thứ tự prompt, marker (lịch sử chat, worldbook…), EJS/macro, thông số API, regex, script — và đặt các preset cạnh nhau để so từng prompt, thông số, regex (diff từng dòng so với preset gốc ⭐). Mọi thứ xử lý trong trình duyệt, không gửi đi đâu.</p>
+                <h3>Kiểm tra và so sánh preset</h3>
+                <p class="hint-text">Mở một hoặc nhiều preset Chat Completion <code>.json</code>. App soát thứ tự prompt, marker, EJS, thông số, regex, script và so hai preset cạnh nhau theo từng dòng.</p>
               </div>
               <div class="toolbar-group">
-                <label class="btn btn-accent btn-sm file-btn">📂 Nạp preset…<input type="file" id="preset-file" accept=".json,application/json" multiple hidden /></label>
-                <button class="btn btn-secondary btn-sm" id="preset-clear">🗑 Bỏ tất cả</button>
+                <label class="btn btn-accent btn-sm file-btn"><svg class="icon" aria-hidden="true"><use href="#i-open"/></svg>Mở preset<input type="file" id="preset-file" accept=".json,application/json" multiple /></label>
+                <button class="btn btn-secondary btn-sm" id="preset-clear">Bỏ tất cả</button>
               </div>
             </div>
             <div id="preset-body"></div>
@@ -400,13 +448,14 @@
         </div>
       </section>
     </main>
+    </div>
 
     <!-- Xuất card thành ảnh PNG -->
     <div class="modal-backdrop" id="png-modal" hidden>
       <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="png-modal-title">
         <div class="section-head">
-          <h3 id="png-modal-title">🖼 Xuất Card thành ảnh PNG</h3>
-          <button class="btn btn-icon btn-sm" id="png-close" title="Đóng">✕</button>
+          <h3 id="png-modal-title">Xuất card thành ảnh PNG</h3>
+          <button class="btn btn-icon btn-sm" id="png-close" title="Đóng" aria-label="Đóng"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg></button>
         </div>
         <div class="png-layout">
           <div class="png-preview-wrap"><img id="png-preview" alt="Xem trước ảnh card" /></div>
@@ -415,8 +464,8 @@
             <div class="field-group">
               <label>Ảnh nền</label>
               <div class="toolbar-group" style="flex-wrap:wrap">
-                <label class="btn btn-xs btn-secondary file-btn">📂 Chọn ảnh…<input type="file" id="png-image-file" accept="image/*" hidden /></label>
-                <button class="btn btn-xs btn-secondary" id="png-use-generated">✨ Ảnh bìa tự tạo</button>
+                <label class="btn btn-xs btn-secondary file-btn"><svg class="icon" aria-hidden="true"><use href="#i-open"/></svg>Chọn ảnh<input type="file" id="png-image-file" accept="image/*" /></label>
+                <button class="btn btn-xs btn-secondary" id="png-use-generated">Ảnh bìa tự tạo</button>
               </div>
               <div class="hint-text" id="png-source-label" style="margin-top:4px"></div>
             </div>
@@ -440,7 +489,7 @@
             <label class="check-inline"><input type="checkbox" id="png-include-v2" checked /> Ghi thêm chunk <code>chara</code> (V2) cho app cũ</label>
             <label class="check-inline"><input type="checkbox" id="png-set-avatar" checked /> Dùng ảnh này làm avatar card trong app</label>
             <div id="png-info" class="hint-text"></div>
-            <button class="btn btn-accent" id="png-download">⬇ Tải ảnh card (.png)</button>
+            <button class="btn btn-accent" id="png-download"><svg class="icon" aria-hidden="true"><use href="#i-download"/></svg>Tải ảnh card</button>
           </div>
         </div>
       </div>

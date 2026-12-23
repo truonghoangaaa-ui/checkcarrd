@@ -107,8 +107,14 @@ function createReport() {
     const byCategory = {};
     for (const c of QA_CATEGORIES) byCategory[c.id] = [];
     const counts = { BLOCKER: 0, MAJOR: 0, MINOR: 0, INFO: 0 };
+    const ids = new Set();
     for (const i of issues) {
-      i.id = hash(`${i.code}|${i.title}|${i.key}`);
+      // không tính số dòng: sửa chỗ khác trong mục thì lỗi đã "bỏ qua" vẫn giữ nguyên trạng thái
+      const base = hash(`${i.code}|${i.title}|${i.key}`.replace(/ · dòng \d+/g, ''));
+      let id = base;
+      for (let n = 2; ids.has(id); n++) id = `${base}-${n}`;
+      ids.add(id);
+      i.id = id;
       delete i.key;
       i.categoryLabel = QA_CATEGORIES.find((c) => c.id === i.category)?.short || String(i.category);
       i.fixable = i.occurrences.some((o) => o.fix);
@@ -842,6 +848,25 @@ function yamlKeyPos(text, segs) {
   return hit;
 }
 
+/** Dời vị trí từ tên khóa sang đúng giá trị sai đứng ngay sau nó; đoán được giá trị đúng thì kèm cách sửa (phải bấm mới sửa). */
+function onValue(ctx, at, value, near) {
+  const t = at?.target;
+  const e = t?.type === 'entry' && t.offset !== null ? ctx.entries[t.index] : null;
+  if (!e) return { at, fix: null };
+  const text = String(e.content || '');
+  const hit = at.excerpt?.hit || '';
+  const after = t.offset + hit.length;
+  // vị trí có thể đã bao cả cặp "value": "…" (JSONPatch), hoặc mới chỉ tới tên khóa (YAML)
+  const inHit = /["':]/.test(hit) && text.startsWith(hit, t.offset) ? hit.lastIndexOf(value) : -1;
+  const next = text.slice(after, after + 300).split(/\}|\n\s*\n/)[0].indexOf(value);
+  if (inHit < 0 && next < 0) return { at, fix: null };
+  const pos = inHit >= 0 ? t.offset + inHit : after + next;
+  return {
+    at: entryAt(ctx, e, pos, value.length),
+    fix: near ? { kind: 'replace', safe: false, owner: 'entry', id: e.id, index: t.index, offset: pos, expect: value, text: near } : null,
+  };
+}
+
 function ruleAt(ctx, ref) {
   if (ref.entryId !== undefined) {
     const e = ctx.entries.find((x) => x.id === ref.entryId);
@@ -902,6 +927,7 @@ function checkEnums(ctx) {
   const say = (segs, value, node, at, { verb, code, why, fix = null, sev = 'MAJOR', taken }) => {
     const vals = node.values.map(String);
     const near = closestValue(value, vals, taken);
+    if (!fix) ({ at, fix } = onValue(ctx, at, value, near));
     report(4, sev, code, `"${value}" không phải giá trị hợp lệ của "${segs.filter((s) => s !== DYN).pop()}"`, `${verb} "${show(segs)}" = "${value}", nhưng Schema chỉ nhận ${list(vals, 10)}. ${why}`, {
       at,
       group: `${show(segs)}=${value}`,
@@ -1238,7 +1264,7 @@ function checkThRuntime(ctx) {
   for (const r of rt.scripts || []) {
     if (!r) continue;
     const s = scripts.find((x) => (x.script.id ?? null) === r.id);
-    const at = (line) => (s ? { location: locOf('script', s.script, s.index, line), target: targetOf('script', s.script, line), excerpt: null } : { location: r.name, target: { type: 'scripts', id: r.id }, excerpt: null });
+    const at = (line) => (s ? { location: locOf('script', s.script, s.index, line), target: targetOf('script', s.script, line, null, s.index), excerpt: null } : { location: r.name, target: { type: 'scripts', id: r.id }, excerpt: null });
     for (const e of r.errors || []) {
       if (e.kind === 'sandbox') continue;
       if (e.kind === 'syntax') {
@@ -1376,7 +1402,7 @@ function checkExtras(ctx) {
   for (const f of analyzeThScripts(ctx.thTree)) {
     if (f.code === 'TH_BUTTON_UNBOUND') continue; // đã xét kỹ hơn ở hạng mục 2
     const s = f.script ? scripts.find((x) => x.script === f.script) : null;
-    const at = s ? { location: locOf('script', s.script, s.index, f.line), target: targetOf('script', s.script, f.line ?? null), excerpt: null } : { location: 'Tavern Helper', target: { type: 'scripts', id: null }, excerpt: null };
+    const at = s ? { location: locOf('script', s.script, s.index, f.line), target: targetOf('script', s.script, f.line ?? null, null, s.index), excerpt: null } : { location: 'Tavern Helper', target: { type: 'scripts', id: null }, excerpt: null };
     report('X', f.severity === 'MAJOR' ? 'MAJOR' : 'INFO', f.code, f.title, f.detail, { at, suggestion: f.suggestion });
   }
   for (const s of scripts) {
@@ -1508,13 +1534,16 @@ export function applySafeFixes(cardState, kinds = SAFE_KINDS, onlyEntryId = null
 
 /**
  * Áp dụng các sửa lỗi gắn trong danh sách lỗi QA (bấm "Sửa" ở từng lỗi, hoặc "Sửa nhanh tất cả").
- * Chỉ thay đúng đoạn đã soi; nội dung đã đổi khác thì bỏ qua. Trả về { applied, skipped }.
+ * Chỉ thay đúng đoạn đã soi; nội dung đã đổi khác thì bỏ qua.
+ * @returns {{ applied: number, skipped: number, undo: () => void }}
  */
 export function applyIssueFixes(cardState, issues) {
   const data = cardState?.data;
   let applied = 0;
   let skipped = 0;
-  if (!data) return { applied, skipped };
+  const undos = [];
+  const undo = () => undos.splice(0).reverse().forEach((fn) => fn());
+  if (!data) return { applied, skipped, undo };
   const edits = new Map();
   for (const issue of issues) {
     for (const { fix } of issue.occurrences || []) {
@@ -1523,7 +1552,17 @@ export function applyIssueFixes(cardState, issues) {
         const key = `${fix.owner}|${fix.index}|${fix.field ?? ''}`;
         if (!edits.has(key)) edits.set(key, []);
         if (!edits.get(key).some((f) => f.offset === fix.offset)) edits.get(key).push(fix);
-      } else applied += applySafeFixes(cardState, [fix.kind], fix.entryId ?? null).length;
+      } else {
+        const world = data.extensions?.world;
+        const before = (data.character_book?.entries || []).map((e) => [e, e.content, e.enabled]);
+        const n = applySafeFixes(cardState, [fix.kind], fix.entryId ?? null).length;
+        if (!n) continue;
+        applied += n;
+        undos.push(() => {
+          if (fix.kind === 'world_link') data.extensions.world = world;
+          for (const [e, content, enabled] of before) Object.assign(e, fix.kind === 'initvar_disable' ? { enabled } : fix.kind === 'always_enabled' ? { content } : {});
+        });
+      }
     }
   }
   const scripts = [...flattenScripts(data.extensions?.tavern_helper?.scripts)];
@@ -1534,7 +1573,8 @@ export function applyIssueFixes(cardState, issues) {
       skipped += group.length;
       continue;
     }
-    let text = slot.get();
+    const original = slot.get();
+    let text = original;
     for (const f of [...group].sort((a, b) => b.offset - a.offset)) {
       if (text.slice(f.offset, f.offset + f.expect.length) !== f.expect) {
         skipped++;
@@ -1543,9 +1583,11 @@ export function applyIssueFixes(cardState, issues) {
       text = text.slice(0, f.offset) + f.text + text.slice(f.offset + f.expect.length);
       applied++;
     }
+    if (text === original) continue;
     slot.set(text);
+    undos.push(() => slot.set(original));
   }
-  return { applied, skipped };
+  return { applied, skipped, undo };
 }
 
 function* flattenScripts(tree) {

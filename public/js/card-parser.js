@@ -10,23 +10,21 @@
 import { deepClone, decodeBase64Utf8 } from './utils.js';
 
 export const POSITION_LABELS = {
-  0: 'before_char (0)',
-  1: 'after_char (1)',
-  2: 'an_top (2)',
-  3: 'an_bottom (3)',
-  4: 'at_depth @D (4)',
-  5: 'em_top (5)',
-  6: 'em_bottom (6)',
-  7: 'outlet (7)',
-  before_char: 'before_char (0)',
-  after_char: 'after_char (1)',
+  0: 'Trước mô tả nhân vật',
+  1: 'Sau mô tả nhân vật',
+  2: "Đầu Author's Note",
+  3: "Cuối Author's Note",
+  4: 'Theo độ sâu trong chat (@D)',
+  5: 'Trước hội thoại mẫu',
+  6: 'Sau hội thoại mẫu',
+  7: 'Outlet',
 };
 
 export const SELECTIVE_LOGIC_LABELS = {
-  0: 'AND ANY (0)',
-  1: 'NOT ALL (1)',
-  2: 'NOT ANY (2)',
-  3: 'AND ALL (3)',
+  0: 'Có ít nhất một từ phụ (AND ANY)',
+  1: 'Không có đủ mọi từ phụ (NOT ALL)',
+  2: 'Không có từ phụ nào (NOT ANY)',
+  3: 'Có đủ mọi từ phụ (AND ALL)',
 };
 
 export const ROLE_LABELS = {
@@ -393,11 +391,8 @@ async function decompressZipEntry({ method, compData }) {
  * Export normalized card state to clean CCv3 JSON
  */
 export function exportCardV3Json(cardState) {
-  const out = deepClone(cardState);
-  delete out.sourceType;
-  delete out.avatarUrl;
-  out.spec = 'chara_card_v3';
-  out.spec_version = '3.0';
+  // chỉ ghi phần thuộc chuẩn card, không lẫn dữ liệu riêng của app (avatarUrl, fileName, thRuntime…)
+  const out = { spec: 'chara_card_v3', spec_version: '3.0', data: deepClone(cardState.data) };
   out.data.modification_date = Math.floor(Date.now() / 1000);
 
   // Clean internal flags from entries

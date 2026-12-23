@@ -77,9 +77,12 @@ test('0 · thẻ đóng viết nhầm thành thẻ mở: báo và tự sửa', (
   const qa = runFullQaAudit(c);
   const issue = find(qa, 'TAG_TYPO');
   assert.ok(issue?.safeFix);
-  assert.deepEqual(applyIssueFixes(c, [issue]), { applied: 1, skipped: 0 });
+  const res = applyIssueFixes(c, [issue]);
+  assert.deepEqual([res.applied, res.skipped], [1, 0]);
   assert.equal(c.data.character_book.entries[1].content, '<Luật chơi>\nMỗi lượt một câu.\n</Luật chơi>');
   assert.ok(!codes(runFullQaAudit(c)).includes('TAG_TYPO'));
+  res.undo();
+  assert.equal(c.data.character_book.entries[1].content, '<Luật chơi>\nMỗi lượt một câu.\n<Luật chơi>', 'hoàn tác trả lại nguyên văn');
 });
 
 /* ---------------------------- hạng mục 1 ---------------------------- */
@@ -218,6 +221,13 @@ test('4 · enum: INITVAR, RULES, so sánh, gán; gợi ý đúng giá trị', ()
   for (const k of ['ENUM_INITVAR', 'ENUM_RULES', 'ENUM_COMPARE']) assert.ok(c.includes(k), `${k} trong ${c}`);
   assert.match(find(qa, 'ENUM_RULES').suggestion, /"Bị thương nặng"/);
   assert.match(find(qa, 'ENUM_COMPARE').suggestion, /"Bị thương nhẹ"/);
+
+  // chỉ đúng giá trị sai (không phải tên khóa) và sửa được ngay, nhưng không nằm trong "sửa nhanh"
+  assert.equal(find(qa, 'ENUM_INITVAR').excerpt.hit, 'Bình thường');
+  const rule = find(qa, 'ENUM_RULES');
+  assert.equal(rule.excerpt.hit, 'Bị thương nặng nề');
+  assert.equal(rule.fix.text, 'Bị thương nặng');
+  assert.equal(rule.safeFix, false);
 });
 
 test('4 · so sánh kèm tên cũ bên cạnh giá trị đúng là chủ đích', () => {
@@ -313,6 +323,27 @@ test('sửa tự động bỏ qua đoạn đã bị đổi từ sau lần kiểm
   const c = card({ entries: [entry('Luật', '<Luật chơi>\nMỗi lượt một câu.\n<Luật chơi>')] });
   const issue = find(runFullQaAudit(c), 'TAG_TYPO');
   c.data.character_book.entries[1].content = 'Viết lại hoàn toàn';
-  assert.deepEqual(applyIssueFixes(c, [issue]), { applied: 0, skipped: 1 });
+  const res = applyIssueFixes(c, [issue]);
+  assert.deepEqual([res.applied, res.skipped], [0, 1]);
   assert.equal(c.data.character_book.entries[1].content, 'Viết lại hoàn toàn');
+});
+
+test('sửa an toàn theo loại cũng hoàn tác được', () => {
+  const c = card({ entries: [entry('Bộ điều phối', "@@generate_before\n<%- await getwi('Đích') %>"), entry('Đích', 'x', { enabled: false })] });
+  c.data.extensions.world = 'Khác';
+  c.data.character_book.entries[0].enabled = true;
+  const before = JSON.stringify(c.data);
+  const qa = runFullQaAudit(c);
+  const res = applyIssueFixes(c, qa.issues.filter((i) => i.safeFix));
+  assert.equal(res.applied, 3);
+  assert.equal(runFullQaAudit(c).stats.safeFixable, 0);
+  res.undo();
+  assert.equal(JSON.stringify(c.data), before);
+});
+
+test('mã lỗi ổn định khi thêm dòng phía trên (để nhớ lỗi đã bỏ qua)', () => {
+  const c = card({ entries: [entry('Hỏng', "<%- getwi('Đích') %>"), entry('Đích', 'x', { enabled: false })] });
+  const id = find(runFullQaAudit(c), 'EJS_5d').id;
+  c.data.character_book.entries[1].content = `Một dòng mới\n\n${c.data.character_book.entries[1].content}`;
+  assert.equal(find(runFullQaAudit(c), 'EJS_5d').id, id);
 });

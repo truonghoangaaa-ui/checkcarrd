@@ -36,9 +36,9 @@ export function locOf(owner, ref, index, line = null) {
   }
 }
 
-export function targetOf(owner, ref, line = null, offset = null) {
+export function targetOf(owner, ref, line = null, offset = null, index = null) {
   const type = owner === 'entry' ? 'entry' : owner === 'script' ? 'scripts' : owner === 'regex' ? 'regex' : 'meta';
-  return { type, id: ref?.id ?? null, field: ref?.label ?? null, line, offset };
+  return { type, id: ref?.id ?? null, index, field: ref?.label ?? null, line, offset };
 }
 
 const LINES = new Map();
@@ -54,9 +54,9 @@ export function linesOf(text) {
 
 /** Vị trí trong một đoạn văn bản bất kỳ của card. */
 export function place(owner, ref, index, text, pos = null, len = 1) {
-  if (pos === null || pos === undefined || pos < 0) return { location: locOf(owner, ref, index), target: targetOf(owner, ref), excerpt: null };
+  if (pos === null || pos === undefined || pos < 0) return { location: locOf(owner, ref, index), target: targetOf(owner, ref, null, null, index), excerpt: null };
   const line = linesOf(text).lineAt(pos);
-  return { location: locOf(owner, ref, index, line), target: targetOf(owner, ref, line, pos), excerpt: excerptAt(text, pos, len, line) };
+  return { location: locOf(owner, ref, index, line), target: targetOf(owner, ref, line, pos, index), excerpt: excerptAt(text, pos, len, line) };
 }
 
 /* ------------------------------------------------------------------ */
