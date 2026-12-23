@@ -48,7 +48,8 @@ import { Translator } from './translator.js';
 import { planCardTranslation, applyCardTranslation } from './card-translate.js';
 import { splitChapters, buildStoryEntries } from './story-import.js';
 import { listDictionaries, saveDictionary, deleteDictionary, listSavedPresets, savePresetFile, deletePresetFile, clearPresetFiles, saveSession, sessionInfo, loadSession, clearSession } from './dict-store.js';
-import { parsePreset, checkPreset, isChatCompletionPreset, pairPrompts, normalizePromptName, textSimilarity, compareSettings, compareTexts, compareRegex, diffLines, diffWords, PRESET_CHECK_GROUPS } from './preset-engine.js';
+import { parsePreset, checkPreset, isChatCompletionPreset, pairPrompts, compareSettings, compareTexts, compareRegex, PRESET_CHECK_GROUPS } from './preset-engine.js';
+import { groupCompareRows, visibleCompareRows, renderCompareList, renderCompareReader } from './preset-compare-view.js';
 import { embedCardInPng, listCardChunks } from './png-card.js';
 import { prepareCardImage } from './card-image.js';
 import { createDemoCard } from './demo-card.js';
@@ -2551,9 +2552,15 @@ const presetUi = {
   search: '',
   promptFilter: 'enabled',
   selectedPrompt: null,
-  onlyDiff: true,
+  cmpFilter: 'all', // all | diff | only | same
+  cmpHideOff: false,
   cmpSearch: '',
-  selectedRow: null,
+  selectedRow: null, // prompt đang đọc, hoặc vừa đọc xong
+  reading: false, // false: danh sách hai bên, true: nội dung hai bên
+  readSide: 'a', // điện thoại chỉ đủ chỗ hiện một bên khi đọc
+  readPos: 0,
+  listScroll: null,
+  expanded: new Set(), // các đoạn giống nhau đã bấm mở trong prompt đang đọc
   detailMode: 'split', // split | unified | full
   cmpA: null, // tên preset bên trái
   cmpB: null, // tên preset bên phải
@@ -2679,7 +2686,7 @@ function renderPresetTab() {
     <div id="preset-view-anchor"></div>
     <div class="toolbar-group preset-views">
       ${viewBtn('check', 'Kiểm tra')}${viewBtn('compare', 'So sánh prompt')}${viewBtn('settings', 'Thông số')}${viewBtn('regex', 'Regex')}
-      <span class="hint-text">${presetUi.view === 'check' ? `Đang xem: <strong>${escapeHtml(presetUi.activeName)}</strong> (bấm thẻ để đổi)` : `${presetUi.view === 'compare' ? 'Mỗi bên một preset — chọn ở thanh công cụ dưới' : `So sánh ${comparedPresets().length} preset · mốc ⭐ ${escapeHtml(presetUi.baseName || '')}`}`}</span>
+      <span class="hint-text">${presetUi.view === 'check' ? `Đang xem: <strong>${escapeHtml(presetUi.activeName)}</strong> (bấm thẻ để đổi)` : `${presetUi.view === 'compare' ? 'Mỗi nửa là một preset. Bấm một prompt để đọc nội dung hai bên.' : `So sánh ${comparedPresets().length} preset · mốc ⭐ ${escapeHtml(presetUi.baseName || '')}`}`}</span>
     </div>
     <div id="preset-view"></div>`;
   const view = { check: renderPresetCheckView, compare: renderPresetCompareView, settings: renderPresetSettingsView, regex: renderPresetRegexView }[presetUi.view];
@@ -2710,9 +2717,11 @@ function fitPresetSplit() {
   if (!scroller) return;
   const viewsRow = scroller.querySelector('.preset-views');
   const reserve = (viewsRow?.offsetHeight || 40) + 34;
-  scroller.querySelectorAll('.pv-split').forEach((el) => {
+  scroller.querySelectorAll('.pv-split, .duo').forEach((el) => {
     el.style.height = `${Math.max(420, scroller.clientHeight - reserve)}px`;
   });
+  // tiêu đề nhóm dính ngay dưới đầu hai nửa
+  scroller.querySelectorAll('.duo-scroll').forEach((el) => el.style.setProperty('--duo-top', `${el.querySelector('.duo-top').offsetHeight}px`));
 }
 
 /** Cuộn khung danh sách (không cuộn cả trang) sao cho dòng đang chọn nằm trong tầm nhìn. */
@@ -2907,217 +2916,94 @@ function applyManualPair(row, targetId) {
   return idA ? `a:${idA}` : `b:${idB}`;
 }
 
-const MATCH_LABEL = {
-  manual: ['✋', 'Ghép tay'],
-  id: ['=', 'Cùng identifier'],
-  name: ['≈ tên', 'Tên giống nhau'],
-  content: ['', 'Ghép theo nội dung giống nhau'],
-  fuzzy: ['~ tên', 'Tên gần giống, nội dung khác nhiều — nên xem lại cặp này'],
-};
-const matchBadge = (r) => {
-  if (!r.a || !r.b) return '';
-  const [txt, tip] = MATCH_LABEL[r.match] || ['', ''];
-  const pct = `${Math.round((r.score || 0) * 100)}%`;
-  const same = r.a.content === r.b.content;
-  return `<span class="pm pm-${r.match}" title="${tip} · nội dung giống ${same ? '100' : pct.replace('%', '')}%">${r.match === 'content' ? `~${pct}` : txt}</span>`;
-};
+/** Các hàng đang hiện trong danh sách, theo bộ lọc và ô tìm. */
+function compareList(rows) {
+  const groups = groupCompareRows(rows, { search: presetUi.cmpSearch, hideOff: presetUi.cmpHideOff });
+  return { groups, visible: visibleCompareRows(groups, presetUi.cmpFilter) };
+}
 
 function renderPresetCompareView() {
   if (presetUi.items.length < 2) return `<div class="empty-state">Cần nạp ít nhất <strong>2 preset</strong> để so sánh.</div>`;
   const [A, B] = cmpPair();
-  const cmp = getCompareRows(A, B);
-  const q = presetUi.cmpSearch.trim().toLowerCase();
-  const rows = cmp.filter((r) => (!presetUi.onlyDiff || r.differs) && (!q || `${r.a?.name || ''} ${r.b?.name || ''} ${r.a?.identifier || ''} ${r.b?.identifier || ''}`.toLowerCase().includes(q)));
-  if (!cmp.some((r) => r.key === presetUi.selectedRow)) presetUi.selectedRow = rows[0]?.key ?? null;
-  const stats = {
-    paired: cmp.filter((r) => r.a && r.b).length,
-    differs: cmp.filter((r) => r.differs).length,
-    onlyA: cmp.filter((r) => !r.b).length,
-    onlyB: cmp.filter((r) => !r.a).length,
-  };
-  const dot = (c) => (c ? `<span class="${c.enabled ? 'pc-on' : 'pc-off'}">${c.enabled ? '●' : '○'}</span> <span class="pc-tok">${formatNumber(c.tokens)}</span>` : '<span class="pc-absent">—</span>');
-  const nameCell = (c, other) => {
-    if (!c) return '<td class="pc-name pc-absent">—</td>';
-    const dim = other && normalizePromptName(other.name) === normalizePromptName(c.name);
-    return `<td class="pc-name ${dim ? 'pc-same-name' : ''}" title="${escapeHtml(c.name)} · ${escapeHtml(c.identifier)}">${escapeHtml(c.name)}</td>`;
-  };
-  const body = rows
-    .map((r) => {
-      const changed = r.a && r.b && r.a.content !== r.b.content;
-      const cls = [r.key === presetUi.selectedRow ? 'row-sel' : '', r.marker ? 'row-marker' : '', changed ? 'row-changed' : '', !r.a ? 'row-only-b' : !r.b ? 'row-only-a' : ''].join(' ');
-      return `<tr class="${cls}" data-act="select-row" data-key="${escapeHtml(r.key)}">${nameCell(r.a, r.b)}<td class="pc">${dot(r.a)}</td><td class="pc pc-match">${r.a && r.b ? `${changed ? '<b>≠</b> ' : ''}${matchBadge(r)}` : !r.b ? '<span class="pm pm-only" title="Chỉ có bên trái">◀</span>' : '<span class="pm pm-only" title="Chỉ có bên phải">▶</span>'}</td><td class="pc">${dot(r.b)}</td>${nameCell(r.b, r.a)}</tr>`;
-    })
-    .join('');
-  const table = `<table class="preset-table cmp2"><thead><tr><th title="${escapeHtml(A.name)}">◀ ${escapeHtml(A.name)}</th><th class="pc"></th><th class="pc">ghép</th><th class="pc"></th><th title="${escapeHtml(B.name)}">${escapeHtml(B.name)} ▶</th></tr></thead>
-      <tbody><tr class="row-total"><td><strong>Tổng tokens bật</strong></td><td class="pc num"><strong>≈${formatNumber(A.preset.totals.enabledTokens)}</strong></td><td></td><td class="pc num"><strong>≈${formatNumber(B.preset.totals.enabledTokens)}</strong></td><td></td></tr>
-      ${body || `<tr><td colspan="5" class="hint-text">Không có prompt nào khớp bộ lọc.</td></tr>`}</tbody></table>`;
-  const opts = (sel, other) => presetUi.items.map((x) => `<option value="${escapeHtml(x.name)}" ${x.name === sel ? 'selected' : ''} ${x.name === other ? 'disabled' : ''}>${x.name === presetUi.baseName ? 'Gốc: ' : ''}${escapeHtml(x.name)}</option>`).join('');
-  const hasManual = Boolean(presetUi.manualPairs[manualKey(A.name, B.name)[0]]);
-  const tools = `<div class="cmp-sides toolbar-group">
-        <span class="hint-text">Trái</span><select class="qa-search cmp-side" data-cmp-side="a">${opts(A.name, B.name)}</select>
-        <button class="btn btn-xs btn-secondary" data-act="swap" title="Đổi bên">⇄</button>
-        <span class="hint-text">Phải</span><select class="qa-search cmp-side" data-cmp-side="b">${opts(B.name, A.name)}</select>
-        ${hasManual ? '<button class="btn btn-xs btn-secondary" data-act="reset-pairs" title="Bỏ mọi ghép tay của cặp preset này">Ghép tự động lại</button>' : ''}
-      </div>
-      <input type="search" class="qa-search" id="preset-cmp-search" placeholder="Tìm prompt… (vd: cot, suy nghĩ)" value="${escapeHtml(presetUi.cmpSearch)}" />
-      <label class="check-inline"><input type="checkbox" data-act="only-diff" ${presetUi.onlyDiff ? 'checked' : ''}/> Chỉ prompt khác nhau</label>
-      <div class="pv-legend hint-text"><strong>${stats.paired}</strong> cặp ghép được (<strong>${stats.differs}</strong> dòng khác nhau) · <strong>${stats.onlyA}</strong> chỉ bên trái · <strong>${stats.onlyB}</strong> chỉ bên phải · ghép theo <b>=</b> identifier, <b>≈ tên</b>, <b>~%</b> nội dung giống, <b>✋</b> ghép tay · ↑/↓ chuyển prompt</div>`;
-  const sel = cmp.find((r) => r.key === presetUi.selectedRow);
-  return presetSplit(`cmp-list|${escapeHtml(A.name)}|${escapeHtml(B.name)}`, table, sel ? renderCompareDetail(sel, A, B) : '<div class="pv-empty">Bấm một prompt bên trái để so sánh nội dung.</div>', { tools, defaultWidth: 640 });
-}
-
-const wordsHtml = (parts, tag) => parts.map((p) => (p.changed ? `<${tag} class="dw">${escapeHtml(p.text)}</${tag}>` : escapeHtml(p.text))).join('');
-
-/** Gom các cụm thay đổi (xóa/thêm xen kẽ) giữa hai đoạn giống nhau. */
-function diffHunks(a, b) {
-  const ops = diffLines(a, b);
-  const hunks = [];
-  let i = 0;
-  while (i < ops.length) {
-    if (ops[i].type === 'same') {
-      const run = [];
-      while (i < ops.length && ops[i].type === 'same') run.push(ops[i++].text);
-      hunks.push({ same: run });
-    } else {
-      const del = [];
-      const add = [];
-      while (i < ops.length && ops[i].type !== 'same') (ops[i].type === 'del' ? del : add).push(ops[i++].text);
-      hunks.push({ del, add });
-    }
-  }
-  return hunks;
-}
-
-function renderDiffHtml(a, b, { collapse = true } = {}) {
-  const hunks = diffHunks(a, b);
-  const out = [];
-  let adds = 0;
-  let dels = 0;
-  const line = (type, inner) => `<div class="dl${type ? ` dl-${type}` : ''}"><span class="dl-sign">${type === 'add' ? '+' : type === 'del' ? '−' : ' '}</span>${inner || '&nbsp;'}</div>`;
-  hunks.forEach((h, hi) => {
-    if (!h.same) {
-      dels += h.del.length;
-      adds += h.add.length;
-      const wd = h.del.map((t, k) => (k < h.add.length ? diffWords(t, h.add[k]) : null));
-      h.del.forEach((t, k) => out.push(line('del', wd[k] ? wordsHtml(wd[k].a, 'del') : escapeHtml(t))));
-      h.add.forEach((t, k) => out.push(line('add', wd[k] ? wordsHtml(wd[k].b, 'ins') : escapeHtml(t))));
-      return;
-    }
-    const run = h.same;
-    const keepHead = hi === 0 ? 0 : 3;
-    const keepTail = hi === hunks.length - 1 ? 0 : 3;
-    if (collapse && run.length > keepHead + keepTail + 2) {
-      run.slice(0, keepHead).forEach((t) => out.push(line('', escapeHtml(t))));
-      out.push(`<div class="dl dl-skip" data-act="expand" title="Bấm để hiện toàn bộ">… ${run.length - keepHead - keepTail} dòng giống nhau — bấm để hiện …</div>`);
-      run.slice(run.length - keepTail).forEach((t) => out.push(line('', escapeHtml(t))));
-    } else run.forEach((t) => out.push(line('', escapeHtml(t))));
-  });
-  return { html: out.join(''), adds, dels };
-}
-
-/** Diff 2 cột: trái = preset A, phải = preset B, các dòng thẳng hàng nên cuộn cùng nhau. */
-function renderSplitDiffHtml(a, b, { collapse = true } = {}) {
-  const hunks = diffHunks(a, b);
-  const out = [];
-  let ln = 0;
-  let rn = 0;
-  let adds = 0;
-  let dels = 0;
-  const cell = (side, type, num, html) => `<div class="sd sd-${side}${type ? ` sd-${type}` : ''}"><span class="sd-n">${num ?? ''}</span><span class="sd-t">${html || (type === 'empty' ? '' : '&nbsp;')}</span></div>`;
-  const same = (t) => {
-    const h = escapeHtml(t);
-    out.push(cell('l', '', ++ln, h), cell('r', '', ++rn, h));
-  };
-  hunks.forEach((h, hi) => {
-    if (!h.same) {
-      dels += h.del.length;
-      adds += h.add.length;
-      const n = Math.max(h.del.length, h.add.length);
-      for (let k = 0; k < n; k++) {
-        const d = h.del[k];
-        const ad = h.add[k];
-        const wd = d !== undefined && ad !== undefined ? diffWords(d, ad) : null;
-        out.push(d !== undefined ? cell('l', 'del', ++ln, wd ? wordsHtml(wd.a, 'del') : escapeHtml(d)) : cell('l', 'empty', '', ''));
-        out.push(ad !== undefined ? cell('r', 'add', ++rn, wd ? wordsHtml(wd.b, 'ins') : escapeHtml(ad)) : cell('r', 'empty', '', ''));
-      }
-      return;
-    }
-    const run = h.same;
-    const keepHead = hi === 0 ? 0 : 3;
-    const keepTail = hi === hunks.length - 1 ? 0 : 3;
-    if (collapse && hunks.length > 1 && run.length > keepHead + keepTail + 2) {
-      run.slice(0, keepHead).forEach(same);
-      const hidden = run.length - keepHead - keepTail;
-      ln += hidden;
-      rn += hidden;
-      out.push(`<div class="sd-skip" data-act="expand" title="Bấm để hiện toàn bộ">… ${hidden} dòng giống nhau — bấm để hiện …</div>`);
-      run.slice(run.length - keepTail).forEach(same);
-    } else run.forEach(same);
-  });
-  return { html: out.join(''), adds, dels };
-}
-
-function renderCompareDetail(row, A, B) {
-  const cl = row.a;
-  const cr = row.b;
-  const mode = presetUi.detailMode;
-  const modeBtn = (m, l, t) => `<button class="btn btn-xs ${mode === m ? 'btn-accent' : 'btn-secondary'}" data-act="detail-mode" data-mode="${m}" title="${t}">${l}</button>`;
-  const meta = (c) => (c ? `${c.enabled ? '● bật' : '○ tắt'} · ≈${formatNumber(c.tokens)} tokens` : 'không có prompt tương ứng');
-  const head = (side, pr, c) => `<div class="sd-head sd-${side}" title="${escapeHtml(pr.name)}${c ? ` · ${escapeHtml(c.name)}` : ''}">${side === 'l' ? '◀' : '▶'} ${escapeHtml(pr.name)} <span class="hint-text">· ${c ? `<strong>${escapeHtml(c.name)}</strong> · ` : ''}${meta(c)}</span></div>`;
-  let body = '';
-  let stats = '';
-  const bodyKey = `cmp|${row.key}|${mode}|${presetUi.collapse ? 1 : 0}|${A.name}|${B.name}`;
-  const identical = cl && cr && cl.content === cr.content;
-  if (mode === 'full' || !cl || !cr) {
-    body = `<div class="pv-full" style="grid-template-columns:repeat(2, minmax(0, 1fr))">${[
-      ['l', A, cl],
-      ['r', B, cr],
-    ]
-      .map(([side, pr, c]) => `<div class="pv-col"><div class="pv-col-head">${side === 'l' ? '◀' : '▶'} ${escapeHtml(pr.name)} <span class="hint-text">· ${c ? `<strong>${escapeHtml(c.name)}</strong> · ` : ''}${meta(c)}</span></div><pre class="preset-pre flat">${c ? escapeHtml(c.content || (c.marker ? '(marker — ST tự điền nội dung)' : '(rỗng)')) : '<span class="hint-text">— Preset này không có prompt tương ứng. Chọn ở ô "Ghép với" phía trên nếu prompt nằm dưới tên khác. —</span>'}</pre></div>`)
-      .join('')}</div>`;
-  } else if (mode === 'unified') {
-    const d = renderDiffHtml(cl.content, cr.content, { collapse: presetUi.collapse && !identical });
-    stats = `<span class="pill pill-err">−${d.dels}</span><span class="pill pill-ok">+${d.adds}</span>`;
-    body = `<div class="preset-diff flat">${d.html}</div>`;
-  } else {
-    const d = renderSplitDiffHtml(cl.content, cr.content, { collapse: presetUi.collapse && !identical });
-    stats = `<span class="pill pill-err">−${d.dels}</span><span class="pill pill-ok">+${d.adds}</span>`;
-    body = `<div class="sdiff">${head('l', A, cl)}${head('r', B, cr)}${d.html}</div>`;
-  }
-  if (identical) stats = '<span class="pill pill-ok">Nội dung giống hệt</span>';
-  else if (cl && cr) stats += `<span class="pill" title="Độ giống nội dung">giống ${Math.round(textSimilarity(cl.content, cr.content) * 100)}%</span>`;
-  if (cl && cr && cl.enabled !== cr.enabled) stats += `<span class="pill pill-warn">bật/tắt khác: ${cl.enabled ? 'bật' : 'tắt'} → ${cr.enabled ? 'bật' : 'tắt'}</span>`;
-
-  // ô ghép tay: chọn prompt bên kia tương ứng với prompt đang xem
-  const [fromSide, other, current] = cl ? ['a', B, cr] : ['b', A, cl];
   const rows = getCompareRows(A, B);
-  const partner = new Map();
-  for (const r of rows) if (r.a && r.b) partner.set(fromSide === 'a' ? r.b.identifier : r.a.identifier, fromSide === 'a' ? r.a.name : r.b.name);
-  const pairOpts = other.preset.ordered
-    .filter((o) => !o.missing)
-    .map((o) => {
-      const busy = partner.get(o.identifier);
-      const isCur = current && current.identifier === o.identifier;
-      const note = isCur ? '' : busy ? ` (đang ghép với "${busy.length > 24 ? `${busy.slice(0, 24)}…` : busy}")` : '';
-      return `<option value="${escapeHtml(o.identifier)}" ${isCur ? 'selected' : ''}>${o.index + 1}. ${o.enabled ? '●' : '○'} ${escapeHtml(o.name)}${escapeHtml(note)}</option>`;
-    })
-    .join('');
-  const matchTxt = cl && cr ? { manual: 'ghép tay', id: 'cùng identifier', name: 'tên giống nhau', content: 'nội dung gần giống', fuzzy: 'tên gần giống — nội dung khác nhiều, nên xem lại' }[row.match] || '' : '';
-  const sub = `<div class="pv-detail-sub toolbar-group">
-      <span class="hint-text">Ghép với prompt bên ${fromSide === 'a' ? 'phải' : 'trái'}:</span>
-      <select class="qa-search pv-pair" data-act-pair="1"><option value="" ${current ? '' : 'selected'}>— không ghép —</option>${pairOpts}</select>
-      ${matchTxt ? `<span class="hint-text">(${matchTxt})</span>` : ''}
-      ${stats}
-      ${cl && cr && mode !== 'full' ? `<label class="check-inline" style="margin-left:auto"><input type="checkbox" data-act="collapse" ${presetUi.collapse ? 'checked' : ''}/> Thu gọn đoạn giống nhau</label>` : ''}
-    </div>`;
-  const title = cl && cr && normalizePromptName(cl.name) !== normalizePromptName(cr.name) ? `${escapeHtml(cl.name)} ↔ ${escapeHtml(cr.name)}` : escapeHtml((cl || cr).name);
-  const ids = [cl, cr].filter(Boolean).map((c) => c.identifier);
-  return `<div class="pv-detail-head">
-      <div class="pv-title">${navButtons()}<div class="pv-title-text"><strong title="${title}">${title}</strong><div class="hint-text"><code>${escapeHtml([...new Set(ids)].join(' ↔ '))}</code></div></div></div>
-      <div class="toolbar-group">${modeBtn('split', '▥ Diff 2 cột', 'Trái / phải nằm hai nửa, dòng thẳng hàng')}${modeBtn('unified', '≡ Diff gộp', 'Một cột, dòng xóa/thêm xen kẽ')}${modeBtn('full', '▦ Toàn văn', 'Nội dung đầy đủ hai bên')}</div>
-    </div>
-    ${sub}
-    <div class="pv-detail-body" data-scroll-key="${escapeHtml(bodyKey)}">${body}</div>`;
+  const { groups, visible } = compareList(rows);
+  const row = rows.find((r) => r.key === presetUi.selectedRow);
+  if (!row) {
+    presetUi.selectedRow = null;
+    presetUi.reading = false;
+  }
+  const ctx = { A, B, items: presetUi.items, baseName: presetUi.baseName, rows };
+  if (presetUi.reading) {
+    const position = visible.indexOf(row);
+    if (position >= 0) presetUi.readPos = position;
+    return renderCompareReader({ ...ctx, row, position, total: visible.length, mode: presetUi.detailMode, collapse: presetUi.collapse, expanded: presetUi.expanded, side: presetUi.readSide });
+  }
+  const hasManual = Boolean(presetUi.manualPairs[manualKey(A.name, B.name)[0]]);
+  return renderCompareList({ ...ctx, groups, filter: presetUi.cmpFilter, search: presetUi.cmpSearch, hideOff: presetUi.cmpHideOff, selected: presetUi.selectedRow, hasManual });
+}
+
+/** Mở nội dung một prompt ở cả hai nửa. */
+function openCompareRow(key) {
+  const [A, B] = cmpPair();
+  const row = A && B ? getCompareRows(A, B).find((r) => r.key === key) : null;
+  if (!row) return;
+  if (!presetUi.reading) presetUi.listScroll = $('#tab-preset .duo-scroll')?.scrollTop ?? null;
+  presetUi.selectedRow = key;
+  presetUi.reading = true;
+  presetUi.expanded = new Set();
+  if (!row.a || !row.b) presetUi.readSide = row.a ? 'a' : 'b';
+  renderPresetTab();
+  $('#preset-view-anchor')?.scrollIntoView({ block: 'start' });
+  $('#tab-preset .duo-scroll')?.focus({ preventScroll: true });
+}
+
+/** Về danh sách, đúng chỗ đang xem dở; con trỏ bàn phím đặt ở prompt vừa đọc. */
+function closeCompareRow() {
+  presetUi.reading = false;
+  renderPresetTab();
+  const box = $('#tab-preset .duo-scroll');
+  if (box && presetUi.listScroll !== null) box.scrollTop = presetUi.listScroll;
+  focusCompareRow(box?.querySelector('.row-sel'));
+}
+
+/** Đặt con trỏ bàn phím vào một hàng và cuộn khung danh sách (không cuộn cả trang) cho thấy hàng đó. */
+function focusCompareRow(row) {
+  const box = row?.closest('.duo-scroll');
+  if (!box) return;
+  row.focus({ preventScroll: true });
+  const b = box.getBoundingClientRect();
+  const r = row.getBoundingClientRect();
+  const top = b.top + box.querySelector('.duo-top').offsetHeight + 36; // chừa thêm tiêu đề nhóm dính ở trên
+  if (r.top < top) box.scrollTop -= top - r.top;
+  else if (r.bottom > b.bottom - 8) box.scrollTop += r.bottom - b.bottom + 8;
+}
+
+/** Phím tắt khi so sánh. Danh sách: ↑/↓ chọn, Enter mở. Đang đọc: ←/→ đổi prompt, ↑/↓ cuộn, Esc về danh sách. */
+function compareKeys(e) {
+  const box = $('#tab-preset .duo-scroll');
+  if (presetUi.reading) {
+    if (e.key === 'Escape') closeCompareRow();
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') stepCompareRow(e.key === 'ArrowRight' ? 1 : -1);
+    else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') box.scrollTop += e.key === 'ArrowDown' ? 60 : -60;
+    else return;
+  } else {
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    const rows = [...box.querySelectorAll('.duo-row')];
+    const at = rows.findIndex((r) => r === document.activeElement);
+    const start = rows.findIndex((r) => r.classList.contains('row-sel'));
+    focusCompareRow(at < 0 ? rows[Math.max(0, start)] : rows[at + (e.key === 'ArrowDown' ? 1 : -1)]);
+  }
+  e.preventDefault();
+}
+
+/** Sang prompt trước / sau trong danh sách đang lọc. */
+function stepCompareRow(dir) {
+  const [A, B] = cmpPair();
+  const { visible } = compareList(getCompareRows(A, B));
+  const at = visible.findIndex((r) => r.key === presetUi.selectedRow);
+  // prompt đang đọc vừa rời khỏi bộ lọc (vd. mới ghép tay): đi tiếp từ chỗ cũ của nó
+  const next = visible[at >= 0 ? at + dir : dir > 0 ? presetUi.readPos : presetUi.readPos - 1];
+  if (next) openCompareRow(next.key);
 }
 
 /* ---------- Thông số ---------- */
@@ -3260,9 +3146,17 @@ function wirePresetTab() {
     } else if (act === 'copy-report') {
       const it = presetItem(presetUi.activeName);
       if (it) navigator.clipboard.writeText(formatPresetReport(it)).then(() => toast('Đã copy báo cáo kiểm tra preset.', 'ok'));
-    } else if (act === 'select-row') {
-      if (el.dataset.key === presetUi.selectedRow) return;
-      presetUi.selectedRow = el.dataset.key;
+    } else if (act === 'open-row') {
+      openCompareRow(el.dataset.key);
+    } else if (act === 'cmp-back') {
+      closeCompareRow();
+    } else if (act === 'cmp-step') {
+      stepCompareRow(Number(el.dataset.dir));
+    } else if (act === 'cmp-filter') {
+      presetUi.cmpFilter = el.dataset.v;
+      renderPresetTab();
+    } else if (act === 'read-side') {
+      presetUi.readSide = el.dataset.v;
       renderPresetTab();
     } else if (act === 'detail-mode') {
       presetUi.detailMode = el.dataset.mode;
@@ -3273,6 +3167,7 @@ function wirePresetTab() {
       const row = getCompareRows(A, B).find((r) => r.key === presetUi.selectedRow);
       presetUi.cmpA = B.name;
       presetUi.cmpB = A.name;
+      presetUi.readSide = presetUi.readSide === 'a' ? 'b' : 'a';
       // giữ prompt đang xem: khóa dòng đổi theo bên
       if (row) presetUi.selectedRow = row.b ? `a:${row.b.identifier}` : `b:${row.a.identifier}`;
       renderPresetTab();
@@ -3283,7 +3178,7 @@ function wirePresetTab() {
       renderPresetTab();
       toast('Đã bỏ ghép tay — prompt được ghép tự động lại.', 'ok');
     } else if (act === 'expand') {
-      presetUi.collapse = false;
+      presetUi.expanded.add(Number(el.dataset.hunk));
       renderPresetTab();
     } else if (act === 'nav') {
       navPresetList(Number(el.dataset.dir));
@@ -3295,12 +3190,12 @@ function wirePresetTab() {
   });
   tab.addEventListener('change', (e) => {
     const t = e.target;
-    if (t.dataset.act === 'only-diff') {
-      presetUi.onlyDiff = t.checked;
+    if (t.dataset.act === 'hide-off') {
+      presetUi.cmpHideOff = t.checked;
       renderPresetTab();
-      revealSelectedRow();
     } else if (t.dataset.act === 'collapse') {
       presetUi.collapse = t.checked;
+      presetUi.expanded = new Set();
       renderPresetTab();
     } else if (t.dataset.cmpSide) {
       if (t.dataset.cmpSide === 'a') presetUi.cmpA = t.value;
@@ -3312,9 +3207,7 @@ function wirePresetTab() {
       if (!A || !B) return;
       const row = getCompareRows(A, B).find((r) => r.key === presetUi.selectedRow);
       const key = applyManualPair(row, t.value);
-      if (key) presetUi.selectedRow = key;
-      renderPresetTab();
-      revealSelectedRow();
+      if (key) openCompareRow(key);
     }
   });
   let searchTimer = null;
@@ -3365,6 +3258,10 @@ function wirePresetTab() {
   document.addEventListener('keydown', (e) => {
     if (!tab.classList.contains('active') || e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.target.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+    if (tab.querySelector('.duo')) {
+      compareKeys(e);
+      return;
+    }
     if (!['ArrowDown', 'ArrowUp', 'j', 'k'].includes(e.key)) return;
     if (!tab.querySelector('.pv-list tbody tr[data-act]')) return;
     e.preventDefault();
