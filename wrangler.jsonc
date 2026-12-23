@@ -10,5 +10,7 @@
   },
   "observability": {
     "enabled": true
-  }
+  },
+  // Cần có để "wrangler preview" dựng bản xem thử cho các nhánh
+  "previews": {}
 }
