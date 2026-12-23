@@ -31,6 +31,8 @@ test('priority Names > VietPhrase > Phiên âm, longest match, punctuation and c
   assert.equal(t.convert('你好，世界！').text, 'Xin chào, thế giới!');
   assert.equal(t.convert('李素说：「我们走吧。」').text, 'Lý Tố thuyết: "Chúng ta tẩu ba."');
   assert.equal(t.convert('Cấp độ：５级').text, 'Cấp độ: 5 cấp');
+  assert.equal(t.convert('“你好！”李素说：“世界。”').text, '“Xin chào!” Lý Tố thuyết: “Thế giới.”');
+  assert.equal(t.convert('李素“世界”我们').text, 'Lý Tố “thế giới” chúng ta');
 });
 
 test('only CJK runs change; Latin/Vietnamese text and macros keep their spacing', () => {

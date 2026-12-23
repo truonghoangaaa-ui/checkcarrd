@@ -46,7 +46,8 @@ import { buildScreens, enterBattle, regexesForScreen, SCREEN_GROUPS } from './pr
 import { TH_API } from './th-api.js';
 import { Translator } from './translator.js';
 import { planCardTranslation, applyCardTranslation } from './card-translate.js';
-import { splitChapters, buildStoryEntries } from './story-import.js';
+import { buildStoryEntries } from './story-import.js';
+import { createStoryView } from './story-view.js';
 import { listDictionaries, saveDictionary, deleteDictionary, listSavedPresets, savePresetFile, deletePresetFile, clearPresetFiles, saveSession, sessionInfo, loadSession, clearSession } from './dict-store.js';
 import { parsePreset, checkPreset, isChatCompletionPreset, pairPrompts, compareSettings, compareTexts, compareRegex, PRESET_CHECK_GROUPS } from './preset-engine.js';
 import { groupCompareRows, visibleCompareRows, renderCompareList, renderCompareReader } from './preset-compare-view.js';
@@ -125,8 +126,11 @@ function renderTab(name = state.tab) {
   }
 }
 
+/** Các trang dùng được khi chưa mở card. */
+const TABS_WITHOUT_CARD = new Set(['preset', 'import']);
+
 function switchTab(tabName) {
-  const name = state.card || tabName === 'preset' ? tabName : 'start';
+  const name = state.card || TABS_WITHOUT_CARD.has(tabName) ? tabName : 'start';
   state.tab = name;
   let inMore = false;
   $$('.nav-tab[data-tab]').forEach((btn) => {
@@ -2127,7 +2131,6 @@ const importState = {
   plan: null,
   selected: new Set(),
   undo: null,
-  chapters: [],
 };
 
 /** Nạp từ điển phiên âm có sẵn + từ điển người dùng đã lưu (một lần). */
@@ -2178,6 +2181,7 @@ function renderDictStatus() {
       importState.dicts = importState.dicts.filter((d) => d.name !== name);
       await deleteDictionary(name).catch(() => {});
       renderDictStatus();
+      storyView.render();
       toast(`Đã xóa từ điển "${name}"`);
     })
   );
@@ -2185,7 +2189,7 @@ function renderDictStatus() {
 
 function renderImportTab() {
   renderDictStatus();
-  ensureDictionaries();
+  storyView.show();
 }
 
 function truncateMiddle(s, n = 220) {
@@ -2297,67 +2301,40 @@ function undoTranslation() {
   afterCardMutation('Đã hoàn tác lần dịch gần nhất.');
 }
 
-/* ---------- Nhập truyện ---------- */
+/* ---------- Truyện ---------- */
 
-function storyOptions() {
-  return {
-    storyTitle: $('#story-title').value.trim(),
-    prefix: $('#story-prefix').value.trim(),
-    mode: $('#story-mode').value,
-    enabled: $('#story-enabled').checked,
-    maxChars: Math.max(500, Number($('#story-maxchars').value) || 6000),
-    translate: $('#story-translate').checked,
-  };
+const storyView = createStoryView({
+  root: $('#import-story'),
+  translator,
+  ensureDictionaries,
+  hasCard: () => Boolean(state.card),
+  addToWorldbook: addStoryToWorldbook,
+  showDictionaries: () => $('#dict-box').scrollIntoView({ behavior: 'smooth', block: 'center' }),
+});
+
+function setImportView(view) {
+  $$('[data-import-view]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.importView === view);
+    b.setAttribute('aria-pressed', String(b.dataset.importView === view));
+  });
+  $('#import-story').hidden = view !== 'story';
+  $('#import-card').hidden = view !== 'card';
 }
 
-function renderStoryPreview() {
-  const el = $('#story-preview');
-  const chapters = importState.chapters;
-  $('#btn-story-add').disabled = !chapters.length;
-  if (!chapters.length) {
-    el.innerHTML = '';
-    return;
-  }
-  const totalTokens = chapters.reduce((n, c) => n + c.tokens, 0);
-  el.innerHTML = `<div class="alert alert-ok">Tách được <strong>${chapters.length}</strong> phần · ≈ ${formatNumber(totalTokens)} tokens. Bỏ chọn chương không muốn nhập.</div>
-    ${chapters
-      .map(
-        (c, i) => `<label class="trace-row" style="cursor:pointer">
-          <span><input type="checkbox" class="story-check" data-idx="${i}" checked /> <strong>${escapeHtml(truncateMiddle(c.title, 80))}</strong>
-          <span class="hint-text">${escapeHtml(truncateMiddle(c.body.replace(/\s+/g, ' '), 90))}</span></span>
-          <span class="pill">${formatNumber(c.chars)} ký tự · ${formatNumber(c.tokens)}t</span>
-        </label>`
-      )
-      .join('')}`;
+function openStoryFiles(files) {
+  setImportView('story');
+  switchTab('import');
+  storyView.addFiles(files);
 }
 
-function splitStoryInput() {
-  const opts = storyOptions();
-  importState.chapters = splitChapters($('#story-input').value, { maxChars: opts.maxChars });
-  renderStoryPreview();
-  if (!importState.chapters.length) toast('Chưa có nội dung để tách.', 'err');
-}
-
-async function addStoryToWorldbook() {
+/** @param {{ title: string, body: string }[]} chapters chương đã chọn, đã dịch nếu người dùng muốn */
+function addStoryToWorldbook(chapters, opts) {
   if (!state.card) return;
-  const opts = storyOptions();
-  const picked = [...document.querySelectorAll('.story-check')].filter((c) => c.checked).map((c) => importState.chapters[Number(c.dataset.idx)]);
-  if (!picked.length) {
-    toast('Chưa chọn chương nào.', 'err');
-    return;
-  }
-  let transform = (s) => s;
-  if (opts.translate) {
-    await ensureDictionaries();
-    if (translator.ready) transform = (s) => translator.convert(s).text;
-  }
   const book = state.card.data.character_book || (state.card.data.character_book = { name: state.card.data.name || 'Worldbook', entries: [] });
   book.entries = book.entries || [];
-  const created = buildStoryEntries(picked, book.entries, { ...opts, transform });
+  const created = buildStoryEntries(chapters, book.entries, opts);
   book.entries.push(...created);
   state.selectedEntryId = created[0]?.id ?? state.selectedEntryId;
-  importState.chapters = [];
-  renderStoryPreview();
   afterCardMutation(`Đã thêm ${created.length} mục vào Worldbook${opts.enabled ? '' : ', đang ở trạng thái tắt'}.`, {
     label: 'Hoàn tác',
     run: () => {
@@ -2386,6 +2363,7 @@ function wireImportTab() {
     }
     e.target.value = '';
     renderDictStatus();
+    storyView.render();
   });
   $('#btn-translate-plan').addEventListener('click', async () => {
     if (await buildTranslatePlan()) renderTranslatePlan();
@@ -2401,36 +2379,7 @@ function wireImportTab() {
     applyTranslation([...importState.selected]);
   });
   $('#btn-translate-undo').addEventListener('click', undoTranslation);
-
-  $('#btn-story-paste').addEventListener('click', async () => {
-    try {
-      const text = await navigator.clipboard.readText();
-      if (!text.trim()) {
-        toast('Clipboard đang trống.', 'err');
-        return;
-      }
-      const box = $('#story-input');
-      box.value = box.value.trim() ? `${box.value.trimEnd()}\n\n${text}` : text;
-      splitStoryInput();
-    } catch {
-      toast('Trình duyệt chặn đọc clipboard — hãy bấm vào ô và Ctrl+V.', 'err');
-    }
-  });
-  $('#story-file').addEventListener('change', async (e) => {
-    const parts = [];
-    for (const file of [...e.target.files].sort((a, b) => a.name.localeCompare(b.name, 'vi', { numeric: true }))) parts.push(await file.text());
-    const box = $('#story-input');
-    box.value = [box.value.trim(), ...parts].filter(Boolean).join('\n\n');
-    e.target.value = '';
-    splitStoryInput();
-  });
-  $('#btn-story-clear').addEventListener('click', () => {
-    $('#story-input').value = '';
-    importState.chapters = [];
-    renderStoryPreview();
-  });
-  $('#btn-story-split').addEventListener('click', splitStoryInput);
-  $('#btn-story-add').addEventListener('click', addStoryToWorldbook);
+  $$('[data-import-view]').forEach((b) => b.addEventListener('click', () => setImportView(b.dataset.importView)));
 }
 
 /* ===========================
@@ -3374,6 +3323,10 @@ function wireEvents() {
     e.preventDefault();
     $('#drop-overlay').classList.remove('visible');
     const files = [...(e.dataTransfer?.files || [])];
+    if (files.length && files.every((f) => /\.txt$/i.test(f.name))) {
+      openStoryFiles(files);
+      return;
+    }
     if (files.length > 1 || (files.length && $('#tab-preset').classList.contains('active'))) {
       ensurePresetsLoaded().then(() => handlePresetFiles(files.filter((f) => /\.json$/i.test(f.name))));
       switchTab('preset');

@@ -1,6 +1,10 @@
+import { handleFetchPage } from './fetch-page.js';
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
+
+    if (url.pathname === '/api/fetch-page') return handleFetchPage(request, env);
 
     if (url.pathname === '/api/health') {
       return new Response(

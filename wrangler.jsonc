@@ -8,9 +8,17 @@
     "binding": "ASSETS",
     "not_found_handling": "single-page-application"
   },
+  // Trần số lần lấy trang truyện từ link (/api/fetch-page), tính theo từng người dùng
+  "ratelimits": [
+    { "name": "FETCH_LIMIT", "namespace_id": "7301", "simple": { "limit": 60, "period": 60 } }
+  ],
   "observability": {
     "enabled": true
   },
   // Cần có để "wrangler preview" dựng bản xem thử cho các nhánh
-  "previews": {}
+  "previews": {
+    "ratelimits": [
+      { "name": "FETCH_LIMIT", "namespace_id": "7302", "simple": { "limit": 60, "period": 60 } }
+    ]
+  }
 }

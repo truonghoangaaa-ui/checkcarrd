@@ -53,7 +53,13 @@ Biến card đang mở (kể cả card nạp từ `.json`/`.charx`) thành ảnh
   - Từ khóa entry: **thêm** bản dịch, không xóa từ khóa gốc. Regex `replaceString` và comment chỉ dịch khi bạn chọn.
   - **Xem trước rồi chọn** từng mục (trước/sau, số ký tự CJK còn lại), chọn mục rồi áp dụng; **Hoàn tác** lần dịch gần nhất.
   - Chỉ có bảng phiên âm thì kết quả là âm Hán-Việt (hợp với tên riêng, thuật ngữ); muốn câu văn tự nhiên hãy nạp VietPhrase đầy đủ.
-- **Nhập nội dung truyện**: dùng script lấy text chương trên trang đọc truyện như bình thường rồi bấm **Dán** (hoặc mở nhiều file `.txt`, tự sắp theo tên). App tách chương (`第N章`, `Chương N`, `Chapter N`, `Hồi N`… hoặc chia theo độ dài), cho chọn chương, tùy chọn chuyển Hán → Việt, rồi tạo entry Worldbook (mỗi chương 1 entry hoặc gộp 1 entry; mặc định **tắt** để làm tư liệu cho `getwi`). App không tự tải trang web.
+- **Đọc và lấy truyện** (không cần mở card):
+  - Dán vào một ô chung: link một chương, link trang mục lục, nhiều link, hoặc thẳng nội dung truyện. Mở hoặc thả file `.txt` cũng được (nhận UTF-8, UTF-16, GBK).
+  - App lọc lấy phần chữ của chương, bỏ menu, quảng cáo, bình luận, và ghép các chương bị chia nhiều trang. Trang mục lục thì hiện danh sách để bấm đọc hoặc lấy một khoảng chương (tối đa 30 chương mỗi lần).
+  - Đọc bằng bản dịch, bản gốc hoặc song song; `←`/`→` đổi chương, `Esc` về danh sách. Chương sau được lấy theo link trong trang. Danh sách lưu trong IndexedDB.
+  - Chép, tải `.txt`, hoặc khi đã mở card thì thêm vào Worldbook (mỗi chương một mục hoặc gộp một mục; mặc định **tắt** để làm tư liệu cho `getwi`).
+  - Nội dung dán không có link được tách theo `第N章`, `Chương N`, `Chapter N`, `Hồi N`…, không có tiêu đề thì chia theo độ dài.
+- **Giới hạn của việc lấy từ link**: trình duyệt không cho đọc trang của tên miền khác nên Worker tải hộ qua `/api/fetch-page` (`src/fetch-page.js`). Chỉ nhận trang chữ công khai, tối đa 3 MB, 60 lần mỗi phút cho mỗi người, không gửi cookie. Trang cần đăng nhập, chặn tải tự động hoặc chỉ hiện chữ bằng script thì phải chép tay rồi dán.
 
 ## Script Tavern Helper (trang Card, regex, script)
 

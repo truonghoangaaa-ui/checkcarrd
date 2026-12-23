@@ -103,7 +103,7 @@
         </div>
         <div class="nav-group">
           <div class="nav-group-title">Công cụ</div>
-          <button class="nav-tab" data-tab="import" title="Dịch, nhập truyện" data-need-card>
+          <button class="nav-tab" data-tab="import" title="Dịch, nhập truyện">
             <svg class="icon" aria-hidden="true"><use href="#i-translate"/></svg><span class="nav-label">Dịch, nhập truyện</span>
           </button>
           <button class="nav-tab" data-tab="preset" title="Preset">
@@ -127,7 +127,7 @@
             <input type="file" id="start-file" accept=".json,.png,.charx" />
           </label>
           <div class="start-foot">
-            <span>File được xử lý ngay trong trình duyệt, không tải lên máy chủ.</span>
+            <span>File được xử lý ngay trong trình duyệt, không tải lên máy chủ. Trang <strong>Dịch, nhập truyện</strong> và <strong>Preset</strong> dùng được ngay, không cần mở card.</span>
             <button class="btn btn-sm btn-secondary" id="btn-load-demo">Dùng thử với card mẫu</button>
           </div>
         </div>
@@ -405,11 +405,74 @@
       <!-- TAB: Nhập truyện & Dịch card -->
       <section class="tab-panel" id="tab-import">
         <div class="qa-container import-container">
-          <div class="card-box">
+          <div class="segmented import-views" role="group" aria-label="Chọn việc cần làm">
+            <button type="button" class="seg-btn active" data-import-view="story" aria-pressed="true">Đọc và lấy truyện</button>
+            <button type="button" class="seg-btn" data-import-view="card" aria-pressed="false">Dịch card</button>
+          </div>
+
+          <div id="import-story">
+            <div class="card-box story-source">
+              <div class="section-head">
+                <div>
+                  <h3>Lấy truyện</h3>
+                  <p class="hint-text">Dán link một chương, link trang mục lục, hoặc dán thẳng nội dung truyện. Chữ Hán được dịch bằng từ điển ở cuối trang.</p>
+                </div>
+              </div>
+              <textarea id="story-input" rows="3" placeholder="https://… hoặc nội dung chương" aria-label="Link hoặc nội dung truyện"></textarea>
+              <div class="toolbar-group story-tools">
+                <button class="btn btn-accent" id="btn-story-take">Lấy truyện</button>
+                <button class="btn btn-secondary" id="btn-story-paste"><svg class="icon" aria-hidden="true"><use href="#i-paste"/></svg>Dán</button>
+                <label class="btn btn-secondary file-btn"><svg class="icon" aria-hidden="true"><use href="#i-open"/></svg>Mở .txt<input type="file" id="story-file" accept=".txt,text/plain" multiple /></label>
+                <label class="check-inline story-max" title="App tự tách theo tiêu đề: 第N章, Chương N, Chapter N. Không có tiêu đề nào thì chia theo độ dài này.">Không có tiêu đề chương thì chia mỗi <input type="number" id="story-maxchars" value="6000" min="500" step="500" /> ký tự</label>
+              </div>
+              <div id="story-status" class="story-status" role="status"></div>
+            </div>
+            <div class="card-box" id="story-toc" hidden></div>
+            <div class="card-box" id="story-shelf" hidden></div>
+            <details class="card-box story-wb">
+              <summary>Thêm các chương đã chọn vào Worldbook của card</summary>
+              <p class="hint-text">Mục được tạo ở trạng thái <strong>tắt</strong> để không đẩy cả truyện vào prompt.</p>
+              <div class="entry-form-grid">
+                <div class="field-group"><label for="story-title">Tên truyện (tùy chọn)</label><input type="text" id="story-title" /></div>
+                <div class="field-group"><label for="story-prefix">Tiền tố tên mục</label><input type="text" id="story-prefix" value="[Nguyên tác]" /></div>
+                <div class="field-group"><label for="story-mode">Cách tạo mục</label>
+                  <select id="story-mode"><option value="per_chapter">Mỗi chương một mục</option><option value="single">Gộp thành một mục</option></select>
+                </div>
+              </div>
+              <div class="toolbar-group story-tools">
+                <button class="btn btn-accent btn-sm" id="btn-story-add" disabled><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Thêm vào Worldbook</button>
+                <label class="check-inline"><input type="checkbox" id="story-enabled" /> Bật mục ngay</label>
+                <span class="hint-text" id="story-need-card">Cần mở card trước.</span>
+              </div>
+            </details>
+            <div id="story-reader" hidden></div>
+          </div>
+
+          <div id="import-card" hidden>
+            <div class="card-box">
+              <div class="section-head">
+                <div>
+                  <h3>Dịch card sang tiếng Việt bằng từ điển</h3>
+                  <p class="hint-text">Dịch chữ Hán theo thứ tự <strong>Names</strong> → <strong>VietPhrase</strong> → <strong>Phiên âm</strong>. Code, macro, HTML, tên biến và tên mục được giữ nguyên để card không hỏng; từ khóa được thêm bản dịch, không xóa bản gốc.</p>
+                  <p class="hint-text only-no-card">Cần mở card trước rồi mới dịch được.</p>
+                </div>
+              </div>
+            <div class="toolbar-group" style="margin-top:12px; flex-wrap:wrap">
+              <button class="btn btn-accent" id="btn-translate-quick" data-need-card title="Dịch mọi mục an toàn (mặc định) trong 1 lần — có thể hoàn tác">Dịch ngay</button>
+              <button class="btn btn-secondary" id="btn-translate-plan" data-need-card>Xem trước rồi chọn</button>
+              <label class="check-inline"><input type="checkbox" id="tr-include-comments" /> Dịch cả tên mục (dễ làm hỏng lời gọi getwi)</label>
+              <button class="btn btn-secondary" id="btn-translate-undo" disabled><svg class="icon" aria-hidden="true"><use href="#i-undo"/></svg>Hoàn tác</button>
+            </div>
+            <div id="translate-summary" style="margin-top:12px"></div>
+            <div id="translate-list" class="stack-list"></div>
+          </div>
+          </div>
+
+          <div class="card-box" id="dict-box">
             <div class="section-head">
               <div>
-                <h3>Dịch card sang tiếng Việt bằng từ điển</h3>
-                <p class="hint-text">Dịch chữ Hán theo thứ tự <strong>Names</strong> → <strong>VietPhrase</strong> → <strong>Phiên âm</strong>. Code, macro, HTML, tên biến và tên mục được giữ nguyên để card không hỏng; từ khóa được thêm bản dịch, không xóa bản gốc.</p>
+                <h3>Từ điển</h3>
+                <p class="hint-text">Dùng cho cả truyện lẫn card. Nạp file VietPhrase, Names dạng <code>中文=nghĩa</code> để câu văn tự nhiên hơn; chỉ có phiên âm thì ra âm Hán-Việt.</p>
               </div>
             </div>
             <div class="dict-row">
@@ -423,44 +486,6 @@
                 <label class="btn btn-xs btn-secondary file-btn"><svg class="icon" aria-hidden="true"><use href="#i-open"/></svg>Nạp từ điển .txt<input type="file" id="dict-file" accept=".txt" multiple /></label>
               </div>
             </div>
-            <div class="toolbar-group" style="margin-top:12px; flex-wrap:wrap">
-              <button class="btn btn-accent" id="btn-translate-quick" title="Dịch mọi mục an toàn (mặc định) trong 1 lần — có thể hoàn tác">Dịch ngay</button>
-              <button class="btn btn-secondary" id="btn-translate-plan">Xem trước rồi chọn</button>
-              <label class="check-inline"><input type="checkbox" id="tr-include-comments" /> Dịch cả tên mục (dễ làm hỏng lời gọi getwi)</label>
-              <button class="btn btn-secondary" id="btn-translate-undo" disabled><svg class="icon" aria-hidden="true"><use href="#i-undo"/></svg>Hoàn tác</button>
-            </div>
-            <div id="translate-summary" style="margin-top:12px"></div>
-            <div id="translate-list" class="stack-list"></div>
-          </div>
-
-          <div class="card-box" style="margin-top:18px">
-            <div class="section-head">
-              <div>
-                <h3>Nhập truyện vào Worldbook</h3>
-                <p class="hint-text">Dán nội dung hoặc mở file <code>.txt</code>. App tự tách chương (<code>第N章</code>, <code>Chương N</code>, <code>Chapter N</code>) và tạo mỗi chương một mục. Mục được tạo ở trạng thái <strong>tắt</strong> để không đẩy cả truyện vào prompt.</p>
-              </div>
-            </div>
-            <div class="toolbar-group" style="flex-wrap:wrap">
-              <button class="btn btn-secondary btn-sm" id="btn-story-paste"><svg class="icon" aria-hidden="true"><use href="#i-paste"/></svg>Dán</button>
-              <label class="btn btn-secondary btn-sm file-btn"><svg class="icon" aria-hidden="true"><use href="#i-open"/></svg>Mở .txt<input type="file" id="story-file" accept=".txt,text/plain" multiple /></label>
-              <button class="btn btn-secondary btn-sm" id="btn-story-clear"><svg class="icon" aria-hidden="true"><use href="#i-x"/></svg>Xóa ô nhập</button>
-            </div>
-            <textarea id="story-input" class="code-textarea" rows="8" placeholder="Dán nội dung chương vào đây…" style="margin-top:10px; width:100%"></textarea>
-            <div class="entry-form-grid" style="margin-top:10px">
-              <div class="field-group"><label>Tên truyện (tùy chọn)</label><input type="text" id="story-title" placeholder="VD: Đấu Phá Thương Khung" /></div>
-              <div class="field-group"><label>Tiền tố tên mục</label><input type="text" id="story-prefix" value="[Nguyên tác]" /></div>
-              <div class="field-group"><label>Cách tạo mục</label>
-                <select id="story-mode"><option value="per_chapter">Mỗi chương một mục</option><option value="single">Gộp thành một mục</option></select>
-              </div>
-              <div class="field-group"><label>Chia đoạn khi không có tiêu đề chương (ký tự)</label><input type="number" id="story-maxchars" value="6000" min="500" step="500" /></div>
-            </div>
-            <div class="toolbar-group" style="margin-top:10px; flex-wrap:wrap">
-              <label class="check-inline"><input type="checkbox" id="story-enabled" /> Bật mục ngay</label>
-              <label class="check-inline"><input type="checkbox" id="story-translate" checked /> Chuyển Hán → Việt bằng từ điển khi nhập</label>
-              <button class="btn btn-secondary btn-sm" id="btn-story-split">Tách chương</button>
-              <button class="btn btn-accent btn-sm" id="btn-story-add" disabled><svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>Thêm vào Worldbook</button>
-            </div>
-            <div id="story-preview" class="stack-list" style="margin-top:12px"></div>
           </div>
         </div>
       </section>
