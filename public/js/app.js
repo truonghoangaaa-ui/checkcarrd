@@ -50,6 +50,8 @@ import { buildStoryEntries } from './story-import.js';
 import { createStoryView } from './story-view.js';
 import { listDictionaries, saveDictionary, deleteDictionary, listSavedPresets, savePresetFile, deletePresetFile, clearPresetFiles, saveSession, sessionInfo, loadSession, clearSession } from './dict-store.js';
 import { parsePreset, checkPreset, isChatCompletionPreset, pairPrompts, compareSettings, compareTexts, compareRegex, PRESET_CHECK_GROUPS } from './preset-engine.js';
+import { planPromptCopy, copyPrompts, findNaturalPlace } from './preset-edit.js';
+import { wirePromptDrag } from './preset-drag.js';
 import { groupCompareRows, visibleCompareRows, renderCompareList, renderCompareReader } from './preset-compare-view.js';
 import { embedCardInPng, listCardChunks } from './png-card.js';
 import { prepareCardImage } from './card-image.js';
@@ -2493,7 +2495,9 @@ function wirePngExport() {
    =========================== */
 
 const presetUi = {
-  items: [], // { name, size, preset, check, inCompare }
+  items: [], // { name, size, preset, check, inCompare, addedAt, edited }
+  undo: [], // các lần chép prompt: { before, key, manual, selectedRow, label }
+  picked: null, // { side: 'a'|'b', ids: Set, last } prompt đang chọn để chép
   baseName: null,
   activeName: null,
   view: 'check',
@@ -2543,7 +2547,7 @@ async function ensurePresetsLoaded() {
   const saved = await listSavedPresets();
   for (const s of saved) {
     try {
-      addPresetText(s.name, s.text, { persist: false });
+      addPresetText(s.name, s.text, { persist: false, addedAt: s.addedAt, edited: Boolean(s.edited) });
     } catch {
       /* file lưu cũ hỏng — bỏ qua */
     }
@@ -2551,17 +2555,20 @@ async function ensurePresetsLoaded() {
   renderPresetTab();
 }
 
-function addPresetText(name, text, { persist = true } = {}) {
+const presetSaveFailed = () => toast('Không lưu được preset vào trình duyệt (bộ nhớ đầy?) — vẫn dùng được trong phiên này.', 'warn');
+
+function addPresetText(name, text, { persist = true, addedAt = Date.now(), edited = false } = {}) {
   const json = JSON.parse(text);
   const preset = parsePreset(json, name);
   const check = checkPreset(preset);
-  const item = { name, size: text.length, preset, check, inCompare: true };
+  const item = { name, size: text.length, preset, check, inCompare: true, addedAt, edited };
+  forgetPresetEdits(name);
   const at = presetUi.items.findIndex((x) => x.name === name);
   if (at >= 0) presetUi.items[at] = item;
   else presetUi.items.push(item);
   if (!presetUi.baseName) presetUi.baseName = name;
   presetUi.activeName = name;
-  if (persist) savePresetFile(name, text).catch(() => toast('Không lưu được preset vào trình duyệt (bộ nhớ đầy?) — vẫn dùng được trong phiên này.', 'warn'));
+  if (persist) savePresetFile(name, text, { addedAt }).catch(presetSaveFailed);
   return item;
 }
 
@@ -2569,6 +2576,7 @@ async function handlePresetFiles(files) {
   let ok = 0;
   for (const file of files) {
     try {
+      if (!mayReplacePreset(file.name.replace(/\.json$/i, ''))) continue;
       addPresetText(file.name.replace(/\.json$/i, ''), await file.text());
       ok++;
     } catch (err) {
@@ -2579,7 +2587,19 @@ async function handlePresetFiles(files) {
   renderPresetTab();
 }
 
+/** Preset bị bỏ hoặc nạp lại từ file: các lần hoàn tác của nó không còn đúng nữa. */
+function forgetPresetEdits(name) {
+  presetUi.undo = presetUi.undo.filter((u) => u.before.name !== name);
+  presetUi.picked = null;
+}
+
+/** Mở lại file trùng tên với preset đã sửa trong app: hỏi trước khi thay. */
+const mayReplacePreset = (name) => !presetItem(name)?.edited || confirm(`"${name}" đang có thay đổi chép trong app. Mở file này sẽ thay bằng bản trong file và mất các thay đổi đó. Vẫn mở?`);
+
 function removePreset(name) {
+  const it = presetItem(name);
+  if (it?.edited && !confirm(`"${name}" có thay đổi chép trong app. Bỏ preset này sẽ mất các thay đổi đó nếu bạn chưa tải về. Vẫn bỏ?`)) return;
+  forgetPresetEdits(name);
   presetUi.items = presetUi.items.filter((x) => x.name !== name);
   deletePresetFile(name).catch(() => {});
   if (presetUi.baseName === name) presetUi.baseName = presetUi.items[0]?.name || null;
@@ -2603,6 +2623,7 @@ function renderPresetTab() {
   // Giữ nguyên vị trí cuộn của trang và của từng khung cuộn (danh sách prompt, khung nội dung) khi vẽ lại
   const scroller = root.closest('.qa-container');
   const pageTop = scroller ? scroller.scrollTop : 0;
+  const duoTop = root.querySelector('.duo')?.getBoundingClientRect().top;
   const keep = new Map();
   root.querySelectorAll('[data-scroll-key]').forEach((el) => keep.set(el.dataset.scrollKey, [el.scrollTop, el.scrollLeft]));
   if (!presetUi.items.length) {
@@ -2624,6 +2645,7 @@ function renderPresetTab() {
         <div class="preset-card-foot">
           <span class="pill ${c.BLOCKER ? 'pill-err' : c.MAJOR ? 'pill-warn' : 'pill-ok'}">${c.BLOCKER || c.MAJOR ? `${c.BLOCKER + c.MAJOR} lỗi` : 'Đạt'}</span>
           <span class="pill">${c.MINOR} MINOR</span>
+          ${it.edited ? `<button class="btn btn-xs btn-accent" data-act="download-preset" data-name="${escapeHtml(it.name)}" title="Tải preset đã sửa về máy để nhập vào SillyTavern">Tải bản đã sửa</button>` : ''}
           <label class="check-inline" title="Đưa vào bảng so sánh"><input type="checkbox" data-act="toggle-compare" data-name="${escapeHtml(it.name)}" ${it.inCompare ? 'checked' : ''}/> So sánh</label>
           ${isBase ? '' : `<button class="btn btn-xs btn-secondary" data-act="set-base" data-name="${escapeHtml(it.name)}" title="Dùng làm mốc so sánh">Làm gốc</button>`}
         </div>
@@ -2635,13 +2657,16 @@ function renderPresetTab() {
     <div id="preset-view-anchor"></div>
     <div class="toolbar-group preset-views">
       ${viewBtn('check', 'Kiểm tra')}${viewBtn('compare', 'So sánh prompt')}${viewBtn('settings', 'Thông số')}${viewBtn('regex', 'Regex')}
-      <span class="hint-text">${presetUi.view === 'check' ? `Đang xem: <strong>${escapeHtml(presetUi.activeName)}</strong> (bấm thẻ để đổi)` : `${presetUi.view === 'compare' ? 'Mỗi nửa là một preset. Bấm một prompt để đọc nội dung hai bên.' : `So sánh ${comparedPresets().length} preset · mốc ⭐ ${escapeHtml(presetUi.baseName || '')}`}`}</span>
+      <span class="hint-text">${presetUi.view === 'check' ? `Đang xem: <strong>${escapeHtml(presetUi.activeName)}</strong> (bấm thẻ để đổi)` : `${presetUi.view === 'compare' ? 'Bấm một prompt để đọc. Kéo sang nửa bên kia (hoặc bấm mũi tên) để chép; giữ Ctrl hoặc Shift và bấm để chọn nhiều.' : `So sánh ${comparedPresets().length} preset · mốc ⭐ ${escapeHtml(presetUi.baseName || '')}`}`}</span>
     </div>
     <div id="preset-view"></div>`;
   const view = { check: renderPresetCheckView, compare: renderPresetCompareView, settings: renderPresetSettingsView, regex: renderPresetRegexView }[presetUi.view];
   $('#preset-view').innerHTML = view();
   fitPresetSplit();
   if (scroller) scroller.scrollTop = pageTop;
+  // thẻ preset ở trên cao lên hay thấp đi thì khung so sánh vẫn đứng yên trên màn hình
+  const duo = root.querySelector('.duo');
+  if (pageTop && duo && duoTop !== undefined) scroller.scrollTop += duo.getBoundingClientRect().top - duoTop;
   root.querySelectorAll('[data-scroll-key]').forEach((el) => {
     const s = keep.get(el.dataset.scrollKey);
     if (s) {
@@ -2816,6 +2841,9 @@ function setManual(a, b, mm) {
   const empty = !mm.links.length && !mm.noneA.length && !mm.noneB.length;
   if (empty) delete presetUi.manualPairs[k];
   else presetUi.manualPairs[k] = flip ? { links: mm.links.map(([x, y]) => [y, x]), none1: mm.noneB, none2: mm.noneA } : { links: mm.links, none1: mm.noneA, none2: mm.noneB };
+  saveManualPairs();
+}
+function saveManualPairs() {
   try {
     localStorage.setItem('preset-manual-pairs', JSON.stringify(presetUi.manualPairs));
   } catch {
@@ -2881,7 +2909,7 @@ function renderPresetCompareView() {
     presetUi.selectedRow = null;
     presetUi.reading = false;
   }
-  const ctx = { A, B, items: presetUi.items, baseName: presetUi.baseName, rows };
+  const ctx = { A, B, items: presetUi.items, baseName: presetUi.baseName, rows, picked: presetUi.picked, undo: presetUi.undo.at(-1)?.label };
   if (presetUi.reading) {
     const position = visible.indexOf(row);
     if (position >= 0) presetUi.readPos = position;
@@ -2889,6 +2917,118 @@ function renderPresetCompareView() {
   }
   const hasManual = Boolean(presetUi.manualPairs[manualKey(A.name, B.name)[0]]);
   return renderCompareList({ ...ctx, groups, filter: presetUi.cmpFilter, search: presetUi.cmpSearch, hideOff: presetUi.cmpHideOff, selected: presetUi.selectedRow, hasManual });
+}
+
+/* ---------- Chép prompt sang preset bên kia ---------- */
+
+const sideName = (side) => (side === 'a' ? 'trái' : 'phải');
+const shortName = (s) => (s.length > 42 ? `${s.slice(0, 41)}…` : s);
+
+/** Thả đúng vào bản tương ứng của chính nó thì ghi đè cả khi app chưa chắc cặp đó. */
+function isOwnPartner(rows, from, ids, anchor) {
+  const to = from === 'a' ? 'b' : 'a';
+  return Boolean(anchor) && ids.length === 1 && rows.some((r) => r[from]?.identifier === ids[0] && r[to]?.identifier === anchor.id);
+}
+
+/** Câu báo trước khi thả: sẽ ghi đè hay chèn vào đâu. */
+function describeCopy(from, ids, anchor) {
+  const [A, B] = cmpPair();
+  const [src, dst] = from === 'a' ? [A, B] : [B, A];
+  const rows = getCompareRows(A, B);
+  const plan = planPromptCopy(rows, from, ids, { overwriteUnsure: isOwnPartner(rows, from, ids, anchor) });
+  const replace = plan.filter((s) => s.action === 'replace');
+  const insert = plan.filter((s) => s.action === 'insert');
+  const parts = [];
+  if (replace.length) parts.push(replace.length === 1 ? `ghi đè “${shortName(replace[0].targetName)}”` : `ghi đè ${replace.length} prompt đã có`);
+  if (insert.length) {
+    const place = anchor || findNaturalPlace({ rows, from, source: src.preset, target: dst.preset, id: insert[0].id });
+    const near = place && dst.preset.ordered.find((o) => o.identifier === place.id);
+    parts.push(`chèn ${insert.length > 1 ? `${insert.length} prompt ` : ''}${near ? `vào ${place.after ? 'sau' : 'trước'} “${shortName(near.name)}”` : 'vào cuối'}`);
+  }
+  const text = parts.join(', ') || 'bên kia đã có sẵn';
+  return { text: text[0].toUpperCase() + text.slice(1), replace: replace.map((s) => s.target), insert: insert.length > 0 };
+}
+
+/** Thay nội dung một preset đang mở, giữ nguyên chỗ của nó trong danh sách. */
+function putPresetItem(item) {
+  presetUi.items = presetUi.items.map((x) => (x.name === item.name ? item : x));
+  savePresetFile(item.name, JSON.stringify(item.preset.raw, null, 4), { edited: item.edited, addedAt: item.addedAt }).catch(presetSaveFailed);
+}
+
+function copyPromptsAcross(from, ids, { anchor = null, overwriteUnsure = false } = {}) {
+  const [A, B] = cmpPair();
+  if (!A || !B || !ids.length) return;
+  const [src, dst] = from === 'a' ? [A, B] : [B, A];
+  const to = from === 'a' ? 'b' : 'a';
+  const rows = getCompareRows(A, B);
+  const { json, done } = copyPrompts({ rows, from, source: src.preset, target: dst.preset, ids, anchor, overwriteUnsure: overwriteUnsure || isOwnPartner(rows, from, ids, anchor) });
+  presetUi.picked = null;
+  if (!done.length) {
+    renderPresetTab();
+    toast('Không có gì để chép: bên kia đã có sẵn.');
+    return;
+  }
+  const preset = parsePreset(json, dst.name);
+  const [key] = manualKey(A.name, B.name);
+  const what = done.length === 1 ? `${done[0].replaced ? 'ghi đè' : 'chép'} “${shortName(done[0].name)}”` : `chép ${done.length} prompt`;
+  presetUi.undo = [...presetUi.undo, { before: dst, key, manual: presetUi.manualPairs[key], selectedRow: presetUi.selectedRow, label: `${what} sang ${dst.name}` }].slice(-30);
+  putPresetItem({ ...dst, preset, check: checkPreset(preset), size: JSON.stringify(json).length, edited: true });
+
+  // bản vừa chèn phải đứng cùng hàng với prompt nguồn, kể cả khi app không tự ghép được
+  const now = getCompareRows(...cmpPair());
+  const loose = done.filter((d) => !now.some((r) => r[from]?.identifier === d.id && r[to]?.identifier === d.to));
+  if (loose.length) {
+    const m = getManual(A.name, B.name);
+    const links = loose.map((d) => (from === 'a' ? [d.id, d.to] : [d.to, d.id]));
+    const [usedA, usedB] = [0, 1].map((i) => new Set(links.map((l) => l[i])));
+    setManual(A.name, B.name, {
+      links: [...m.links.filter(([x, y]) => !usedA.has(x) && !usedB.has(y)), ...links],
+      noneA: m.noneA.filter((x) => !usedA.has(x)),
+      noneB: m.noneB.filter((y) => !usedB.has(y)),
+    });
+  }
+  if (presetUi.reading) presetUi.selectedRow = `a:${from === 'a' ? done[0].id : done[0].to}`;
+  renderPresetTab();
+  const fresh = new Set(done.map((d) => d.to));
+  $$('#tab-preset .duo-card').forEach((c) => c.dataset.side === to && fresh.has(c.dataset.id) && c.classList.add('is-fresh'));
+  const at = preset.ordered.find((o) => o.identifier === done[0].to);
+  toast(done.length > 1 ? `Đã chép ${done.length} prompt sang bên ${sideName(to)}.` : done[0].replaced ? `Đã ghi đè “${shortName(done[0].name)}” ở bên ${sideName(to)}.` : `Đã chép “${shortName(done[0].name)}” sang bên ${sideName(to)}, vị trí ${at.index + 1}.`, 'ok', { label: 'Hoàn tác', run: undoPromptCopy });
+}
+
+function undoPromptCopy() {
+  const u = presetUi.undo.pop();
+  if (!u) return;
+  $$('.toast.has-action').forEach((t) => t.remove());
+  putPresetItem({ ...u.before, inCompare: presetItem(u.before.name)?.inCompare ?? true });
+  if (u.manual) presetUi.manualPairs[u.key] = u.manual;
+  else delete presetUi.manualPairs[u.key];
+  saveManualPairs();
+  presetUi.picked = null;
+  if (presetUi.reading) presetUi.selectedRow = u.selectedRow;
+  renderPresetTab();
+  toast(`Đã hoàn tác: ${u.label}.`);
+}
+
+/** Ctrl + bấm: chọn hoặc bỏ một prompt. Shift + bấm: chọn cả đoạn. Chỉ chọn trong một bên. */
+function pickPrompt(card, range) {
+  const { side, id } = card.dataset;
+  const p = presetUi.picked?.side === side ? presetUi.picked : { side, ids: new Set(), last: null };
+  const all = $$(`#tab-preset .duo-card.can-send[data-side="${side}"]`).map((c) => c.dataset.id);
+  const start = all.indexOf(p.last);
+  if (range && start >= 0) {
+    const end = all.indexOf(id);
+    all.slice(Math.min(start, end), Math.max(start, end) + 1).forEach((x) => p.ids.add(x));
+  } else if (p.ids.has(id)) p.ids.delete(id);
+  else p.ids.add(id);
+  p.last = id;
+  presetUi.picked = p.ids.size ? p : null;
+  renderPresetTab();
+}
+
+function downloadPreset(name) {
+  const it = presetItem(name);
+  // tên khác bản gốc để nhập vào SillyTavern không đè mất preset cũ
+  if (it) downloadTextFile(`${name.replace(/[\\/:*?"<>|]+/g, ' ').trim() || 'preset'} (đã sửa).json`, JSON.stringify(it.preset.raw, null, 4));
 }
 
 /** Mở nội dung một prompt ở cả hai nửa. */
@@ -2936,9 +3076,19 @@ function compareKeys(e) {
     else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') box.scrollTop += e.key === 'ArrowDown' ? 60 : -60;
     else return;
   } else {
+    if ((e.key === 'Enter' || e.key === ' ') && e.target.classList.contains('duo-row')) {
+      e.preventDefault();
+      openCompareRow(e.target.dataset.key);
+      return;
+    }
+    if (e.key === 'Escape' && presetUi.picked) {
+      presetUi.picked = null;
+      renderPresetTab();
+      return;
+    }
     if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
     const rows = [...box.querySelectorAll('.duo-row')];
-    const at = rows.findIndex((r) => r === document.activeElement);
+    const at = rows.findIndex((r) => r.contains(document.activeElement));
     const start = rows.findIndex((r) => r.classList.contains('row-sel'));
     focusCompareRow(at < 0 ? rows[Math.max(0, start)] : rows[at + (e.key === 'ArrowDown' ? 1 : -1)]);
   }
@@ -3028,8 +3178,11 @@ function wirePresetTab() {
     handlePresetFiles(files);
   });
   $('#preset-clear').addEventListener('click', async () => {
-    if (!presetUi.items.length || !confirm('Bỏ tất cả preset đã nạp (xóa khỏi bộ nhớ trình duyệt)?')) return;
+    const unsaved = presetUi.items.some((x) => x.edited) ? ' Các thay đổi chưa tải về sẽ mất.' : '';
+    if (!presetUi.items.length || !confirm(`Bỏ tất cả preset đã nạp (xóa khỏi bộ nhớ trình duyệt)?${unsaved}`)) return;
     presetUi.items = [];
+    presetUi.undo = [];
+    presetUi.picked = null;
     presetUi.baseName = null;
     presetUi.activeName = null;
     await clearPresetFiles().catch(() => {});
@@ -3096,7 +3249,22 @@ function wirePresetTab() {
       const it = presetItem(presetUi.activeName);
       if (it) navigator.clipboard.writeText(formatPresetReport(it)).then(() => toast('Đã copy báo cáo kiểm tra preset.', 'ok'));
     } else if (act === 'open-row') {
-      openCompareRow(el.dataset.key);
+      const card = e.target.closest('.duo-card');
+      if (!(e.ctrlKey || e.metaKey || e.shiftKey)) openCompareRow(el.dataset.key);
+      else if (card?.classList.contains('can-send')) pickPrompt(card, e.shiftKey);
+    } else if (act === 'send-prompt') {
+      copyPromptsAcross(el.dataset.side, [el.dataset.id]);
+    } else if (act === 'send-reading') {
+      copyPromptsAcross(el.dataset.side, [el.dataset.id], { overwriteUnsure: true });
+    } else if (act === 'send-picked') {
+      copyPromptsAcross(presetUi.picked.side, [...presetUi.picked.ids]);
+    } else if (act === 'unpick') {
+      presetUi.picked = null;
+      renderPresetTab();
+    } else if (act === 'undo-copy') {
+      undoPromptCopy();
+    } else if (act === 'download-preset') {
+      downloadPreset(name);
     } else if (act === 'cmp-back') {
       closeCompareRow();
     } else if (act === 'cmp-step') {
@@ -3117,6 +3285,7 @@ function wirePresetTab() {
       presetUi.cmpA = B.name;
       presetUi.cmpB = A.name;
       presetUi.readSide = presetUi.readSide === 'a' ? 'b' : 'a';
+      presetUi.picked = null;
       // giữ prompt đang xem: khóa dòng đổi theo bên
       if (row) presetUi.selectedRow = row.b ? `a:${row.b.identifier}` : `b:${row.a.identifier}`;
       renderPresetTab();
@@ -3150,6 +3319,7 @@ function wirePresetTab() {
       if (t.dataset.cmpSide === 'a') presetUi.cmpA = t.value;
       else presetUi.cmpB = t.value;
       presetUi.selectedRow = null;
+      presetUi.picked = null;
       renderPresetTab();
     } else if (t.dataset.actPair) {
       const [A, B] = cmpPair();
@@ -3203,10 +3373,21 @@ function wirePresetTab() {
     rz.addEventListener('pointerup', up);
   });
   window.addEventListener('resize', fitPresetSplit);
+  wirePromptDrag(tab, {
+    pick: (side, id) => (presetUi.picked?.side === side && presetUi.picked.ids.has(id) ? [...presetUi.picked.ids] : [id]),
+    describe: describeCopy,
+    drop: (from, ids, anchor) => copyPromptsAcross(from, ids, { anchor }),
+  });
   // ↑/↓ (hoặc j/k) chuyển prompt mà không cần bấm chuột
   document.addEventListener('keydown', (e) => {
-    if (!tab.classList.contains('active') || e.altKey || e.ctrlKey || e.metaKey) return;
-    if (e.target.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+    if (!tab.classList.contains('active')) return;
+    if (e.target.closest?.('input:not([type="checkbox"]), textarea, select, [contenteditable="true"]')) return;
+    if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'z' && tab.querySelector('.duo') && presetUi.undo.length) {
+      e.preventDefault();
+      undoPromptCopy();
+      return;
+    }
+    if (e.altKey || e.ctrlKey || e.metaKey) return;
     if (tab.querySelector('.duo')) {
       compareKeys(e);
       return;
@@ -3235,6 +3416,7 @@ async function handleFileUpload(file) {
       const json = JSON.parse(text.replace(/^\uFEFF/, ''));
       if (isChatCompletionPreset(json)) {
         await ensurePresetsLoaded();
+        if (!mayReplacePreset(file.name.replace(/\.json$/i, ''))) return;
         addPresetText(file.name.replace(/\.json$/i, ''), text);
         presetUi.view = 'check';
         switchTab('preset');
@@ -3312,7 +3494,9 @@ function wireEvents() {
     });
   }
 
+  const hasFiles = (e) => [...(e.dataTransfer?.types || [])].includes('Files'); // kéo prompt trong trang thì không phải mở file
   window.addEventListener('dragover', (e) => {
+    if (!hasFiles(e)) return;
     e.preventDefault();
     $('#drop-overlay').classList.add('visible');
   });
@@ -3320,6 +3504,7 @@ function wireEvents() {
     if (e.target === $('#drop-overlay')) $('#drop-overlay').classList.remove('visible');
   });
   window.addEventListener('drop', (e) => {
+    if (!hasFiles(e)) return;
     e.preventDefault();
     $('#drop-overlay').classList.remove('visible');
     const files = [...(e.dataTransfer?.files || [])];

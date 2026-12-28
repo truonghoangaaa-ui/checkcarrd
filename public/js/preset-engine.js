@@ -99,7 +99,7 @@ export function countUnclosedMacros(text) {
 }
 
 /** Chọn prompt_order dùng thật: ưu tiên character_id 100001 (global), rồi danh sách dài nhất. */
-function pickOrder(json) {
+export function pickOrder(json) {
   const orders = Array.isArray(json.prompt_order) ? json.prompt_order.filter((o) => Array.isArray(o?.order)) : [];
   if (!orders.length) return { order: [], characterId: null, count: 0 };
   const global = orders.find((o) => o.character_id === 100001);

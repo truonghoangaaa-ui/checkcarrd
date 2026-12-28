@@ -80,16 +80,16 @@ function presetHead(side, item, other, items, baseName) {
     .join('');
   return `<div class="duo-head duo-${side}">
       <span class="duo-stats"><b>${SIDES[side]}</b> · ${formatNumber(t.enabled)}/${formatNumber(t.inOrder)} prompt bật<span class="duo-tok"> · ≈${formatNumber(t.enabledTokens)} tokens</span></span>
-      <select class="duo-select" data-cmp-side="${side}" title="${escapeHtml(item.name)}" aria-label="${SIDES[side]}">${opts}</select>
+      <span class="duo-file"><select class="duo-select" data-cmp-side="${side}" title="${escapeHtml(item.name)}" aria-label="${SIDES[side]}">${opts}</select>${item.edited ? `<button class="btn btn-xs btn-accent" data-act="download-preset" data-name="${escapeHtml(item.name)}" title="Tải preset đã sửa về máy để nhập vào SillyTavern">Tải bản đã sửa</button>` : ''}</span>
     </div>`;
 }
 
 const presetHeads = ({ A, B, items, baseName }) => `<div class="duo-heads">${presetHead('a', A, B, items, baseName)}${presetHead('b', B, A, items, baseName)}
     <button class="duo-swap" data-act="swap" title="Đổi hai bên cho nhau" aria-label="Đổi hai bên cho nhau">⇄</button></div>`;
 
-const frame = (mode, side, bar, scrollKey, top, body) => `<div class="duo" data-mode="${mode}" data-side="${side}">
+const frame = (mode, side, bar, scrollKey, top, body, foot = '') => `<div class="duo" data-mode="${mode}" data-side="${side}">
     <div class="duo-bar">${bar}</div>
-    <div class="duo-scroll" data-scroll-key="${escapeHtml(scrollKey)}"><div class="duo-top">${top}</div>${body}</div>
+    <div class="duo-scroll" data-scroll-key="${escapeHtml(scrollKey)}"><div class="duo-top">${top}</div>${body}</div>${foot}
   </div>`;
 
 /* ---------- Danh sách ---------- */
@@ -97,10 +97,19 @@ const frame = (mode, side, bar, scrollKey, top, body) => `<div class="duo" data-
 const stateTag = (c) => `<span class="duo-state ${c.enabled ? 'is-on' : ''}">${c.enabled ? 'Bật' : 'Tắt'}</span>`;
 const sizeText = (c) => (c.marker ? 'ST tự điền' : `${formatNumber(c.tokens)} tokens`);
 
-const promptCard = (c, side) => `<span class="duo-card duo-${side} ${c.enabled ? '' : 'is-off'}">
+/** Thẻ prompt. `row.differs`: bên kia chưa có hoặc đang khác, nên kéo sang được. */
+function promptCard(c, side, row, picked) {
+  const can = row.differs;
+  const isPicked = can && picked?.side === side && picked.ids.has(c.identifier);
+  const label = `Chép sang ${side === 'a' ? 'phải' : 'trái'}`;
+  const send = can ? `<button type="button" class="duo-send" data-act="send-prompt" data-side="${side}" data-id="${escapeHtml(c.identifier)}" title="${label}" aria-label="${label}: ${escapeHtml(c.name)}">${side === 'a' ? '→' : '←'}</button>` : '';
+  return `<span class="duo-card duo-${side} ${c.enabled ? '' : 'is-off'} ${can ? 'can-send' : ''} ${isPicked ? 'is-picked' : ''}" data-side="${side}" data-id="${escapeHtml(c.identifier)}" ${can ? 'draggable="true"' : ''}>
     <span class="duo-num">${c.index === null ? '' : c.index + 1}</span>
     <span class="duo-name">${escapeHtml(c.name)}</span>
-    <span class="duo-size">${sizeText(c)}</span>${stateTag(c)}</span>`;
+    <span class="duo-size">${sizeText(c)}</span>${stateTag(c)}${send}</span>`;
+}
+
+const undoButton = (undo) => (undo ? `<button class="btn btn-xs btn-secondary" data-act="undo-copy" title="Hoàn tác: ${escapeHtml(undo)} (Ctrl+Z)">Hoàn tác</button>` : '');
 
 function pairBadge(r) {
   if (!r.differs) return '<span class="duo-badge is-same">Giống hệt</span>';
@@ -110,16 +119,17 @@ function pairBadge(r) {
   return `<span class="duo-badge ${review ? 'is-review' : ''}" title="Ghép với nhau vì ${MATCH_REASON[r.match] || 'giống nhau'}">Giống ${similarityPercent(r)}%${note}</span>`;
 }
 
-function listRow(r, selected) {
-  const inner = r.a && r.b ? `${promptCard(r.a, 'a')}${pairBadge(r)}${promptCard(r.b, 'b')}` : promptCard(r.a || r.b, r.a ? 'a' : 'b');
-  return `<button type="button" class="duo-row ${r.a && r.b ? 'is-pair' : ''} ${r.key === selected ? 'row-sel' : ''}" data-act="open-row" data-key="${escapeHtml(r.key)}">${inner}</button>`;
+function listRow(r, selected, picked) {
+  const inner = r.a && r.b ? `${promptCard(r.a, 'a', r, picked)}${pairBadge(r)}${promptCard(r.b, 'b', r, picked)}` : promptCard(r.a || r.b, r.a ? 'a' : 'b', r, picked);
+  // không dùng <button>: Firefox không cho kéo thứ nằm trong nút
+  return `<div role="button" tabindex="0" class="duo-row ${r.a && r.b ? 'is-pair' : ''} ${r.key === selected ? 'row-sel' : ''}" data-act="open-row" data-key="${escapeHtml(r.key)}">${inner}</div>`;
 }
 
 export function renderCompareList(ctx) {
-  const { A, B, groups, filter, search, hideOff, selected, hasManual } = ctx;
+  const { A, B, groups, filter, search, hideOff, selected, hasManual, picked, undo } = ctx;
   const counts = compareCounts(groups);
   const show = (f) => filter === 'all' || filter === f;
-  const rowsHtml = (rows) => rows.map((r) => listRow(r, selected)).join('');
+  const rowsHtml = (rows) => rows.map((r) => listRow(r, selected, picked)).join('');
   const parts = [];
   if (show('diff') && groups.diff.length) parts.push(`<h4 class="duo-sec">Có ở cả hai, nhưng khác nhau <span>${groups.diff.length}</span></h4>${rowsHtml(groups.diff)}`);
   if (show('only') && counts.only) {
@@ -132,8 +142,10 @@ export function renderCompareList(ctx) {
   const bar = `<div class="segmented duo-filters" role="group" aria-label="Lọc prompt">${COMPARE_FILTERS.map(([f, label]) => `<button type="button" class="seg-btn ${filter === f ? 'active' : ''}" data-act="cmp-filter" data-v="${f}" aria-pressed="${filter === f}">${label} <b>${counts[f]}</b></button>`).join('')}</div>
       <input type="search" class="qa-search" id="preset-cmp-search" placeholder="Tìm theo tên prompt…" value="${escapeHtml(search)}" />
       <label class="check-inline"><input type="checkbox" data-act="hide-off" ${hideOff ? 'checked' : ''}/> Ẩn prompt đang tắt</label>
-      ${hasManual ? '<button class="btn btn-xs btn-secondary" data-act="reset-pairs" title="Bỏ mọi cặp bạn đã ghép tay giữa hai preset này">Bỏ ghép tay</button>' : ''}`;
-  return frame('list', 'a', bar, `cmp-list|${A.name}|${B.name}|${filter}`, presetHeads(ctx), `<div class="duo-list">${parts.join('') || empty}</div>`);
+      ${hasManual ? '<button class="btn btn-xs btn-secondary" data-act="reset-pairs" title="Bỏ mọi cặp bạn đã ghép tay giữa hai preset này">Bỏ ghép tay</button>' : ''}
+      ${undoButton(undo)}`;
+  const foot = picked?.ids.size ? `<div class="duo-picked" role="status">Đã chọn ${picked.ids.size} prompt <button class="btn btn-xs btn-accent" data-act="send-picked">${picked.side === 'a' ? 'Chép sang phải →' : '← Chép sang trái'}</button><button class="btn btn-xs btn-secondary" data-act="unpick">Bỏ chọn</button></div>` : '';
+  return frame('list', 'a', bar, `cmp-list|${A.name}|${B.name}|${filter}`, presetHeads(ctx), `<div class="duo-list">${parts.join('') || empty}</div>`, foot);
 }
 
 /* ---------- Đọc nội dung ---------- */
@@ -233,10 +245,19 @@ function pairPicker(rows, anchorSide, current, other, label) {
 const promptTitle = (side, c, extra = '') => `<div class="duo-title duo-${side}">
     <div class="duo-title-text"><strong title="${escapeHtml(c.name)} · ${escapeHtml(c.identifier)}">${escapeHtml(c.name)}</strong><span class="duo-meta">${stateTag(c)} ${sizeText(c)}${c.index === null ? '' : ` · vị trí ${c.index + 1}`}</span></div>${extra}</div>`;
 
+/** Nút chép prompt đang đọc sang bên kia. */
+function sendButton(side, row) {
+  const c = row[side];
+  if (!c || !row.differs || (row.a && row.b && row.a.marker !== row.b.marker)) return '';
+  const verb = row.a && row.b ? 'Ghi đè' : 'Chép sang';
+  const label = `${verb} ${row.a && row.b ? 'bên ' : ''}${side === 'a' ? 'phải' : 'trái'}`;
+  return `<button class="btn btn-xs btn-secondary" data-act="send-reading" data-side="${side}" data-id="${escapeHtml(c.identifier)}">${side === 'a' ? `${label} →` : `← ${label}`}</button>`;
+}
+
 const fullText = (c) => (c.content ? escapeHtml(c.content) : `<span class="hint-text">${c.marker ? 'SillyTavern tự điền nội dung vào chỗ này khi chat.' : 'Prompt này để trống.'}</span>`);
 
 export function renderCompareReader(ctx) {
-  const { A, B, rows, row, position, total, mode, collapse, expanded, side } = ctx;
+  const { A, B, rows, row, position, total, mode, collapse, expanded, side, undo } = ctx;
   const { a, b } = row;
   const paired = Boolean(a && b);
   const anchorSide = a ? 'a' : 'b';
@@ -263,9 +284,9 @@ export function renderCompareReader(ctx) {
   const bar = `<button class="btn btn-sm btn-secondary" data-act="cmp-back" title="Về danh sách (Esc)" aria-label="Về danh sách">←<span class="duo-word"> Danh sách</span></button>
       <span class="duo-nav"><button class="btn btn-sm btn-secondary" data-act="cmp-step" data-dir="-1" title="Prompt trước (←)" aria-label="Prompt trước" ${position === 0 ? 'disabled' : ''}>‹<span class="duo-word"> Trước</span></button><span class="duo-pos">${position >= 0 ? `${position + 1} / ${total}` : `${total} prompt`}</span><button class="btn btn-sm btn-secondary" data-act="cmp-step" data-dir="1" title="Prompt sau (→)" aria-label="Prompt sau" ${position === total - 1 && position >= 0 ? 'disabled' : ''}><span class="duo-word">Sau </span>›</button></span>
       <span class="segmented duo-side-switch" role="group" aria-label="Bên đang xem">${['a', 'b'].map((s) => `<button type="button" class="seg-btn ${side === s ? 'active' : ''}" data-act="read-side" data-v="${s}" aria-pressed="${side === s}">${s === 'a' ? 'Trái' : 'Phải'}</button>`).join('')}</span>
-      <span class="duo-status">${status}</span>
+      <span class="duo-status">${status}${undoButton(undo)}</span>
       ${canDiff ? `<span class="duo-modes">${mode === 'full' ? '' : `<label class="check-inline"><input type="checkbox" data-act="collapse" ${collapse ? 'checked' : ''}/> Ẩn đoạn giống nhau</label>`}<span class="segmented" role="group" aria-label="Cách xem">${READ_MODES.map(([m, label, tip]) => `<button type="button" class="seg-btn ${mode === m ? 'active' : ''}" data-act="detail-mode" data-mode="${m}" title="${tip}" aria-pressed="${mode === m}">${label}</button>`).join('')}</span></span>` : ''}`;
   const blank = (s) => `<div class="duo-title duo-${s}"><span class="duo-meta">Không có prompt tương ứng</span></div>`;
-  const titles = `<div class="duo-titles">${a ? promptTitle('a', a) : blank('a')}${b ? promptTitle('b', b, paired ? `<span class="duo-match"><span class="duo-meta">Ghép vì ${MATCH_REASON[row.match] || 'giống nhau'}</span>${pairPicker(rows, 'a', b, B, 'Ghép prompt khác…')}</span>` : '') : blank('b')}</div>`;
+  const titles = `<div class="duo-titles">${a ? promptTitle('a', a, sendButton('a', row)) : blank('a')}${b ? promptTitle('b', b, sendButton('b', row) + (paired ? `<span class="duo-match"><span class="duo-meta">Ghép vì ${MATCH_REASON[row.match] || 'giống nhau'}</span>${pairPicker(rows, 'a', b, B, 'Ghép prompt khác…')}</span>` : '')) : blank('b')}</div>`;
   return frame(mode === 'unified' && canDiff ? 'read-one' : 'read', side, bar, `cmp-read|${row.key}|${mode}|${A.name}|${B.name}`, presetHeads(ctx) + titles, body);
 }
