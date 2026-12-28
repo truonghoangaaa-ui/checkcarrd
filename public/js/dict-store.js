@@ -65,7 +65,7 @@ export function deleteDictionary(name) {
 
 /* Preset đã nạp ở tab Preset (giữ lại giữa các lần mở app) */
 
-/** @returns {Promise<{name:string, text:string, addedAt:number}[]>} */
+/** @returns {Promise<{name:string, text:string, addedAt:number, edited?:boolean}[]>} */
 export async function listSavedPresets() {
   try {
     const all = (await tx('readonly', (s) => s.getAll(), PRESET_STORE)) || [];
@@ -75,8 +75,9 @@ export async function listSavedPresets() {
   }
 }
 
-export function savePresetFile(name, text) {
-  return tx('readwrite', (s) => s.put({ name, text, addedAt: Date.now() }), PRESET_STORE);
+/** edited: đã sửa trong app, khác file gốc; giữ addedAt cũ để thứ tự preset không đổi. */
+export function savePresetFile(name, text, { edited = false, addedAt = Date.now() } = {}) {
+  return tx('readwrite', (s) => s.put({ name, text, addedAt, edited }), PRESET_STORE);
 }
 
 export function deletePresetFile(name) {
